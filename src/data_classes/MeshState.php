@@ -37,6 +37,8 @@ class MeshState
     public $allocatedAddresses;
     /** @SWG\Property() @var integer */
     public $epoch;
+    /** @SWG\Property() @var integer */
+    public $allocVersion;
     /** @SWG\Property() @var number */
     public $overheadPercent;
     /** @SWG\Property() @var integer */

@@ -1,8 +1,9 @@
 <?php
 
 /**
- * Read-only monitoring tools exposed over MCP. Every method returns compact plain text.
+ * Monitoring and device-command tools exposed over MCP. Every method returns compact plain text.
  * All user-supplied strings are bound parameters; integers are clamped before SQL interpolation.
+ * Command-queue tools reuse the same requireDeviceAccess scoping as the read tools.
  */
 class McpMonitorTools
 {
@@ -35,6 +36,27 @@ class McpMonitorTools
         if ($this->isUnrestricted()) return;
         if (!$this->helper()->UserCanMonitorDevice($this->principal['userId'], $btAddress)) {
             throw new InvalidArgumentException("You do not have access to device $btAddress");
+        }
+    }
+
+    private function requireCompetitionEditAccess($competitionId) {
+        if ($this->isUnrestricted()) return;
+        if (!$this->helper()->UserHasCompetitionAccess($this->principal['userId'], false, $competitionId, true)) {
+            throw new InvalidArgumentException("You do not have edit access to competition $competitionId");
+        }
+    }
+
+    /**
+     * Deliberately NOT gated by isUnrestricted()/isAdmin: assigning a device to a competition requires an
+     * explicit DeviceAccesses grant for that exact device, on this exact account - full stop. Admin status
+     * and competition access don't qualify, by design (an admin can't assign a device they weren't granted).
+     */
+    private function requireExplicitDeviceGrant($btAddress) {
+        if ($this->principal === null) {
+            throw new InvalidArgumentException('A specific account is required for this action');
+        }
+        if (!$this->helper()->UserHasExplicitDeviceGrant((int)$this->principal['userId'], $btAddress)) {
+            throw new InvalidArgumentException("You do not have an explicit DeviceAccesses grant for $btAddress - competition access or admin status does not count for this action");
         }
     }
 
@@ -113,6 +135,180 @@ class McpMonitorTools
                     'additionalProperties' => false,
                 ],
             ],
+            [
+                'name' => 'cancel_device_command',
+                'description' => "Delete a queued command that hasn't completed yet (pending or in_flight). Refuses if it's already done, since that has a result worth keeping.",
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['command_id' => ['type' => 'integer']],
+                    'required' => ['command_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'set_device_control',
+                'description' => "Assign a device to a control point in its own competition. Pass control_id directly for an existing Control, or control_type ('Repeater'/'Receiver') + control_number to find-or-create one. Omit both to clear the device's control assignment.",
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'bt_address' => ['type' => 'string'],
+                        'control_id' => ['type' => 'integer'],
+                        'control_type' => ['type' => 'string', 'enum' => ['Repeater', 'Receiver']],
+                        'control_number' => ['type' => 'integer'],
+                    ],
+                    'required' => ['bt_address'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'update_device_description',
+                'description' => 'Update a device\'s free-text description. Same access as reading the device (requireDeviceAccess) - competition access or an explicit grant.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'bt_address' => ['type' => 'string'],
+                        'description' => ['type' => 'string'],
+                    ],
+                    'required' => ['bt_address', 'description'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'create_competition',
+                'description' => 'Create a new competition. You become its owner (edit access).',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['name' => ['type' => 'string']],
+                    'required' => ['name'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'rename_competition',
+                'description' => 'Rename a competition you own or have edit access to.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'competition_id' => ['type' => 'integer'],
+                        'name' => ['type' => 'string'],
+                    ],
+                    'required' => ['competition_id', 'name'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'list_controls',
+                'description' => "List controls for a competition: id, number, name, description, type, map position. Use this to find a control's id (needed by update_control/delete_control/set_device_control) from its control_number.",
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['competition_id' => ['type' => 'integer']],
+                    'required' => ['competition_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'create_control',
+                'description' => "Add a control point to a competition. control_type defaults to 'Control' (a regular orienteering control); 'Repeater'/'Receiver' are also valid for mesh infrastructure points.",
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'competition_id' => ['type' => 'integer'],
+                        'control_number' => ['type' => 'integer'],
+                        'name' => ['type' => 'string'],
+                        'description' => ['type' => 'string'],
+                        'control_type' => ['type' => 'string', 'enum' => ['Control', 'Repeater', 'Receiver'], 'default' => 'Control'],
+                    ],
+                    'required' => ['competition_id', 'control_number'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'update_control',
+                'description' => "Edit a control's name, description, and/or control_number. Omit a field to leave it unchanged.",
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'control_id' => ['type' => 'integer'],
+                        'name' => ['type' => 'string'],
+                        'description' => ['type' => 'string'],
+                        'control_number' => ['type' => 'integer'],
+                    ],
+                    'required' => ['control_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'delete_control',
+                'description' => 'Delete a control point. Any device currently pointed at it keeps its stale controlId (same as the existing web behavior - not cleared automatically).',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['control_id' => ['type' => 'integer']],
+                    'required' => ['control_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'assign_device_to_competition',
+                'description' => "Assign a device to a competition. Requires an explicit DeviceAccesses grant for that device on your account - competition access and admin status do not qualify, by design: you can only assign devices you've actually been granted.",
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'bt_address' => ['type' => 'string'],
+                        'competition_id' => ['type' => 'integer'],
+                    ],
+                    'required' => ['bt_address', 'competition_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'get_raw_mesh_snapshot',
+                'description' => 'Raw root-uploaded mesh topology snapshot for a competition: every allocated address (addr, parent, deviceId hex, neighbours/cost), not just the drawable/resolved devices get_mesh shows. Use this to see ghost/unresolved addresses that get_mesh filters out.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['competition_id' => ['type' => 'integer']],
+                    'required' => ['competition_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'list_my_device_access',
+                'description' => "Devices explicitly granted to you via DeviceAccesses (not devices you can see through competition ownership/access - use list_devices/list_competitions for those). Never includes other accounts' information such as email addresses.",
+                'inputSchema' => ['type' => 'object', 'properties' => (object)[], 'additionalProperties' => false],
+            ],
+            [
+                'name' => 'list_available_device_commands',
+                'description' => 'List the commands a device (or, if it has not reported one yet, a sibling device in the same competition) has declared as callable on its own local API: name, path, method, param schema, idempotent flag, description. Call this before queue_device_command to get a valid command_name.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['bt_address' => ['type' => 'string']],
+                    'required' => ['bt_address'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'queue_device_command',
+                'description' => 'Queue a command for a device to run on its own local API (e.g. restart, a settings change). The device itself, or a relay sibling on its LAN, picks it up on its next long-poll. command_name must be one returned by list_available_device_commands for this device.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'bt_address' => ['type' => 'string'],
+                        'command_name' => ['type' => 'string'],
+                        'params' => ['type' => 'object', 'description' => "Named values for the command's path placeholders / query params, per its paramsSchema from list_available_device_commands"],
+                    ],
+                    'required' => ['bt_address', 'command_name'],
+                    'additionalProperties' => false,
+                ],
+            ],
+            [
+                'name' => 'get_device_command',
+                'description' => 'Status and result of a previously queued command: pending, in_flight, or done with the local HTTP status/result the device (or relay) reported back.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => ['command_id' => ['type' => 'integer']],
+                    'required' => ['command_id'],
+                    'additionalProperties' => false,
+                ],
+            ],
         ];
     }
 
@@ -125,6 +321,21 @@ class McpMonitorTools
             case 'get_device_status_history': return $this->getDeviceStatusHistory($args);
             case 'get_mesh': return $this->getMesh($args);
             case 'get_monitoring_summary': return $this->getMonitoringSummary($args);
+            case 'cancel_device_command': return $this->cancelDeviceCommand($args);
+            case 'set_device_control': return $this->setDeviceControl($args);
+            case 'update_device_description': return $this->updateDeviceDescription($args);
+            case 'create_competition': return $this->createCompetition($args);
+            case 'rename_competition': return $this->renameCompetition($args);
+            case 'list_controls': return $this->listControls($args);
+            case 'create_control': return $this->createControl($args);
+            case 'update_control': return $this->updateControl($args);
+            case 'delete_control': return $this->deleteControl($args);
+            case 'assign_device_to_competition': return $this->assignDeviceToCompetition($args);
+            case 'get_raw_mesh_snapshot': return $this->getRawMeshSnapshot($args);
+            case 'list_my_device_access': return $this->listMyDeviceAccess($args);
+            case 'list_available_device_commands': return $this->listAvailableDeviceCommands($args);
+            case 'queue_device_command': return $this->queueDeviceCommand($args);
+            case 'get_device_command': return $this->getDeviceCommand($args);
             default: throw new InvalidArgumentException("Unknown tool: $name");
         }
     }
@@ -350,6 +561,7 @@ class McpMonitorTools
         $lines[] = 'health: ' . ($topo['health'] === null
             ? 'unknown (no fresh MeshState row for the root; epoch/overhead unavailable)'
             : 'epoch=' . self::isoOrDash($topo['health']['epoch'])
+                . ' allocVersion=' . self::isoOrDash($topo['health']['allocVersion'])
                 . ' allocatedAddresses=' . self::isoOrDash($topo['health']['allocatedAddresses'])
                 . ' overhead=' . self::isoOrDash($topo['health']['overheadPercent']) . '%'
                 . ' ackTimeout=' . self::isoOrDash($topo['health']['ackTimeoutMs']) . 'ms');
@@ -363,7 +575,7 @@ class McpMonitorTools
         if ($counts['none'] > 0) $issues[] = $counts['none'] . ' node(s) with no fresh MeshState row';
         if ($unresolvedParent) $issues[] = 'parent unresolved for ' . implode(', ', $unresolvedParent);
         if ($topo['health'] !== null && $topo['health']['allocatedAddresses'] !== null && $topo['health']['allocatedAddresses'] > count($topo['nodes'])) {
-            $issues[] = 'root reports ' . $topo['health']['allocatedAddresses'] . ' allocated addresses but only ' . count($topo['nodes']) . ' node(s) are drawable (devices without map position are hidden; may also be stale allocations)';
+            $issues[] = 'root reports ' . $topo['health']['allocatedAddresses'] . ' allocated addresses but only ' . count($topo['nodes']) . ' node(s) are drawable (devices without map position are hidden; may also be stale allocations - compare allocVersion across repeated calls: unchanged means this read just caught a polling-timing gap, changed means the allocation table is genuinely still moving)';
         }
         $lines[] = 'issues: ' . ($issues ? implode('; ', $issues) : 'none');
 
@@ -451,6 +663,244 @@ class McpMonitorTools
         $s = $stats ? $stats[0] : null;
         $lines[] = 'messages: ' . ($s ? $s['adapterRows'] : 0) . ' adapter counter(s) updated in the last 60 min, cumulative total ' . ($s ? $s['noOfMessages'] : 0) . ' (counters are cumulative per adapter/message type, not per hour)';
 
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Devices granted to this user via DeviceAccesses, scoped to UserId so it can never surface another
+     * account's grants, and deliberately not joining Users - no email or other account's data goes out.
+     * Deliberately NOT gated by isUnrestricted()/isAdmin: an admin's own token still has its own real
+     * DeviceAccesses rows (if any), and this tool is specifically about that table, not general visibility.
+     */
+    private function cancelDeviceCommand($args) {
+        $commandId = self::intArg($args, 'command_id', 0, 1, PHP_INT_MAX);
+        if ($commandId === 0) throw new InvalidArgumentException('command_id is required');
+
+        $rows = $this->helper()->QueryAll("SELECT targetBTAddress, status FROM DeviceCommands WHERE id = :id", ['id' => $commandId]);
+        if (!$rows) throw new InvalidArgumentException("No command with id $commandId");
+        $this->requireDeviceAccess($rows[0]['targetBTAddress']);
+
+        $this->helper()->CancelDeviceCommand($commandId);
+        return "Cancelled command #$commandId for {$rows[0]['targetBTAddress']}.";
+    }
+
+    private function setDeviceControl($args) {
+        $btAddress = self::strArg($args, 'bt_address');
+        if ($btAddress === '') throw new InvalidArgumentException('bt_address is required');
+        $this->requireDeviceAccess($btAddress);
+
+        $controlId = isset($args['control_id']) && is_numeric($args['control_id']) ? (int)$args['control_id'] : null;
+        $controlType = self::strArg($args, 'control_type');
+        $controlType = $controlType === '' ? null : $controlType;
+        $controlNumber = isset($args['control_number']) && is_numeric($args['control_number']) ? (int)$args['control_number'] : null;
+
+        $this->helper()->SetDeviceControl($btAddress, $controlId, $controlType, $controlNumber);
+        return ($controlId === null && $controlType === null)
+            ? "Cleared control assignment for $btAddress."
+            : "Updated control assignment for $btAddress.";
+    }
+
+    private function updateDeviceDescription($args) {
+        $btAddress = self::strArg($args, 'bt_address');
+        if ($btAddress === '') throw new InvalidArgumentException('bt_address is required');
+        $description = isset($args['description']) && is_string($args['description']) ? $args['description'] : '';
+        $this->requireDeviceAccess($btAddress);
+        $this->helper()->UpdateDeviceDescription($btAddress, $description);
+        return "Updated description for $btAddress.";
+    }
+
+    private function createCompetition($args) {
+        $name = self::strArg($args, 'name');
+        if ($name === '') throw new InvalidArgumentException('name is required');
+        if ($this->principal === null) throw new InvalidArgumentException('A specific account is required to create a competition');
+        $id = $this->helper()->CreateCompetition($name, (int)$this->principal['userId']);
+        return "Created competition #$id \"$name\".";
+    }
+
+    private function renameCompetition($args) {
+        $competitionId = self::intArg($args, 'competition_id', 0, 1, PHP_INT_MAX);
+        $name = self::strArg($args, 'name');
+        if ($competitionId === 0) throw new InvalidArgumentException('competition_id is required');
+        if ($name === '') throw new InvalidArgumentException('name is required');
+        $this->requireCompetitionEditAccess($competitionId);
+        $this->helper()->RenameCompetition($competitionId, $name);
+        return "Renamed competition #$competitionId to \"$name\".";
+    }
+
+    private function listControls($args) {
+        $competitionId = self::intArg($args, 'competition_id', 0, 1, PHP_INT_MAX);
+        if ($competitionId === 0) throw new InvalidArgumentException('competition_id is required');
+        $this->requireCompetitionAccess($competitionId);
+
+        $rows = $this->helper()->QueryAll(
+            "SELECT id, controlNumber, name, description, controlType, mapX, mapY FROM Controls WHERE competitionId = :competitionId ORDER BY controlType, controlNumber",
+            ['competitionId' => $competitionId]
+        );
+        if (!$rows) return "No controls in competition #$competitionId.";
+
+        $lines = ["Controls in competition #$competitionId (" . count($rows) . "):"];
+        foreach ($rows as $r) {
+            $lines[] = 'id=' . $r['id'] . ' ' . self::isoOrDash($r['controlType']) . ' ' . $r['controlNumber']
+                . ' "' . self::isoOrDash($r['name']) . '"'
+                . (!empty($r['description']) ? ' - ' . $r['description'] : '')
+                . ' map=' . ($r['mapX'] !== null ? round($r['mapX'], 1) . ',' . round($r['mapY'], 1) : '-');
+        }
+        return implode("\n", $lines);
+    }
+
+    private function createControl($args) {
+        $competitionId = self::intArg($args, 'competition_id', 0, 1, PHP_INT_MAX);
+        if ($competitionId === 0) throw new InvalidArgumentException('competition_id is required');
+        $controlNumber = self::intArg($args, 'control_number', -1, 0, PHP_INT_MAX);
+        if (!isset($args['control_number'])) throw new InvalidArgumentException('control_number is required');
+
+        $name = self::strArg($args, 'name');
+        $description = self::strArg($args, 'description');
+        $controlType = self::strArg($args, 'control_type');
+        $controlType = $controlType === '' ? 'Control' : $controlType;
+        if (!in_array($controlType, ['Control', 'Repeater', 'Receiver'], true)) {
+            throw new InvalidArgumentException("control_type must be 'Control', 'Repeater' or 'Receiver'");
+        }
+
+        $this->requireCompetitionEditAccess($competitionId);
+        $id = $this->helper()->CreateControl($competitionId, $controlNumber, $name !== '' ? $name : null, $description !== '' ? $description : null, $controlType);
+        return "Created control #$id (number $controlNumber) in competition #$competitionId.";
+    }
+
+    private function updateControl($args) {
+        $controlId = self::intArg($args, 'control_id', 0, 1, PHP_INT_MAX);
+        if ($controlId === 0) throw new InvalidArgumentException('control_id is required');
+
+        $rows = $this->helper()->QueryAll("SELECT competitionId FROM Controls WHERE id = :id", ['id' => $controlId]);
+        if (!$rows) throw new InvalidArgumentException("No control with id $controlId");
+        $this->requireCompetitionEditAccess((int)$rows[0]['competitionId']);
+
+        $name = array_key_exists('name', $args) ? self::strArg($args, 'name') : null;
+        $description = array_key_exists('description', $args) ? self::strArg($args, 'description') : null;
+        $controlNumber = isset($args['control_number']) && is_numeric($args['control_number']) ? (int)$args['control_number'] : null;
+
+        $this->helper()->UpdateControl($controlId, $name, $description, $controlNumber);
+        return "Updated control #$controlId.";
+    }
+
+    private function deleteControl($args) {
+        $controlId = self::intArg($args, 'control_id', 0, 1, PHP_INT_MAX);
+        if ($controlId === 0) throw new InvalidArgumentException('control_id is required');
+
+        $rows = $this->helper()->QueryAll("SELECT competitionId FROM Controls WHERE id = :id", ['id' => $controlId]);
+        if (!$rows) throw new InvalidArgumentException("No control with id $controlId");
+        $this->requireCompetitionEditAccess((int)$rows[0]['competitionId']);
+
+        $this->helper()->DeleteControl($controlId);
+        return "Deleted control #$controlId.";
+    }
+
+    private function assignDeviceToCompetition($args) {
+        $btAddress = self::strArg($args, 'bt_address');
+        $competitionId = self::intArg($args, 'competition_id', 0, 1, PHP_INT_MAX);
+        if ($btAddress === '') throw new InvalidArgumentException('bt_address is required');
+        if ($competitionId === 0) throw new InvalidArgumentException('competition_id is required');
+        $this->requireExplicitDeviceGrant($btAddress);
+        $this->requireCompetitionEditAccess($competitionId);
+        $this->helper()->AssignDeviceToCompetition($btAddress, $competitionId, (int)$this->principal['userId']);
+        return "Assigned device $btAddress to competition #$competitionId.";
+    }
+
+    private function getRawMeshSnapshot($args) {
+        $competitionId = self::intArg($args, 'competition_id', 0, 1, PHP_INT_MAX);
+        if ($competitionId === 0) throw new InvalidArgumentException('competition_id is required');
+        $this->requireCompetitionAccess($competitionId);
+
+        $snapshot = $this->helper()->GetRawMeshSnapshot($competitionId);
+        if ($snapshot === null) return "No fresh root snapshot for competition #$competitionId.";
+
+        $lines = ["Raw mesh snapshot: root=" . $snapshot['rootBTAddress'] . " snapshotTime=" . $snapshot['snapshotTime'] . " updateTime=" . $snapshot['updateTime'] . " nodes=" . count($snapshot['nodes'])];
+        foreach ($snapshot['nodes'] as $n) {
+            $neighbours = [];
+            if (!empty($n['neighbours']) && is_array($n['neighbours'])) {
+                foreach ($n['neighbours'] as $nb) {
+                    $neighbours[] = ($nb['addr'] ?? '?') . '@cost' . ($nb['cost'] ?? '?');
+                }
+            }
+            $lines[] = 'addr=' . ($n['addr'] ?? '?') . ' deviceId=' . ($n['deviceId'] ?? '?') . ' parent=' . ($n['parent'] ?? 0)
+                . (isset($n['hopCount']) ? ' hopCount=' . $n['hopCount'] : '')
+                . (isset($n['ageMs']) ? ' ageMs=' . $n['ageMs'] . ((int)$n['ageMs'] === 4294967295 ? ' (never reported)' : '') : '')
+                . ' neighbours=[' . implode(', ', $neighbours) . ']';
+        }
+        return implode("\n", $lines);
+    }
+
+    private function listMyDeviceAccess($args) {
+        if ($this->principal === null) {
+            return "No specific account on this connection - DeviceAccesses is scoped per user, so there's nothing to show.";
+        }
+        $rows = $this->helper()->QueryAll(
+            "SELECT da.BTAddress, d.name AS deviceName, d.competitionId, da.GrantedAt
+             FROM DeviceAccesses da
+             LEFT JOIN Devices d ON d.BTAddress = da.BTAddress
+             WHERE da.UserId = :userId
+             ORDER BY da.BTAddress",
+            ['userId' => (int)$this->principal['userId']]
+        );
+        if (!$rows) return "No devices explicitly granted to you via DeviceAccesses (you may still see devices through competition access - see list_devices/list_competitions).";
+
+        $lines = ["Devices granted to you via DeviceAccesses (" . count($rows) . "):"];
+        foreach ($rows as $r) {
+            $lines[] = $r['BTAddress'] . ' "' . self::isoOrDash($r['deviceName']) . '"'
+                . ' competition=' . self::isoOrDash($r['competitionId'])
+                . ' granted=' . self::isoOrDash($r['GrantedAt']);
+        }
+        return implode("\n", $lines);
+    }
+
+    private function listAvailableDeviceCommands($args) {
+        $btAddress = self::strArg($args, 'bt_address');
+        if ($btAddress === '') throw new InvalidArgumentException('bt_address is required');
+        $this->requireDeviceAccess($btAddress);
+
+        $catalog = $this->helper()->GetCommandCatalog($btAddress);
+        $commands = is_array($catalog) ? ($catalog['commands'] ?? $catalog) : [];
+        if (!$commands) return "No commands available for $btAddress (it hasn't reported a catalog, and no sibling device in its competition has either).";
+
+        $lines = ["Available commands for $btAddress (" . count($commands) . "):"];
+        foreach ($commands as $c) {
+            $lines[] = '- ' . ($c['name'] ?? '?') . ' [' . ($c['method'] ?? 'GET') . ' ' . ($c['path'] ?? '?') . ']'
+                . ' idempotent=' . self::yesNo(!empty($c['idempotent']))
+                . (!empty($c['description']) ? ' - ' . $c['description'] : '');
+        }
+        return implode("\n", $lines);
+    }
+
+    private function queueDeviceCommand($args) {
+        $btAddress = self::strArg($args, 'bt_address');
+        $commandName = self::strArg($args, 'command_name');
+        if ($btAddress === '') throw new InvalidArgumentException('bt_address is required');
+        if ($commandName === '') throw new InvalidArgumentException('command_name is required');
+        $this->requireDeviceAccess($btAddress);
+
+        // mcp.php decodes JSON-RPC without the assoc flag, so a nested object like params arrives as
+        // stdClass, not an array - round-trip through json to normalize either shape into a plain array.
+        $params = isset($args['params']) ? json_decode(json_encode($args['params']), true) : null;
+        $createdByUserId = $this->isUnrestricted() ? null : (int)$this->principal['userId'];
+        $commandId = $this->helper()->QueueDeviceCommand($btAddress, $commandName, $params, $createdByUserId);
+        return "Queued command '$commandName' for $btAddress as command_id=$commandId. Use get_device_command to check its result.";
+    }
+
+    private function getDeviceCommand($args) {
+        $commandId = self::intArg($args, 'command_id', 0, 1, PHP_INT_MAX);
+        if ($commandId === 0) throw new InvalidArgumentException('command_id is required');
+
+        $rows = $this->helper()->QueryAll("SELECT * FROM DeviceCommands WHERE id = :id", ['id' => $commandId]);
+        if (!$rows) throw new InvalidArgumentException("No command with id $commandId");
+        $c = $rows[0];
+        $this->requireDeviceAccess($c['targetBTAddress']);
+
+        $lines = ["Command #$commandId: {$c['commandName']} -> {$c['targetBTAddress']} status={$c['status']}"];
+        $lines[] = 'queued=' . self::isoOrDash($c['createdTime']) . ' delivered=' . self::isoOrDash($c['deliveredTime']) . ' poller=' . self::isoOrDash($c['pollerBTAddress']);
+        if ($c['status'] === 'done') {
+            $lines[] = 'result: status=' . self::isoOrDash($c['resultStatus']) . ' at ' . self::isoOrDash($c['resultTime']);
+            if (!empty($c['resultText'])) $lines[] = $c['resultText'];
+        }
         return implode("\n", $lines);
     }
 }

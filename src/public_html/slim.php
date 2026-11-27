@@ -1320,6 +1320,283 @@ $app->post('/api/v1/Devices/{BTAddress}/SetConnectedToInternetTime', function (R
 
 })->setName("postDeviceSetConnectedToInternetTime");
 
+/**
+ * @SWG\Post(
+ *     path="/api/v1/Devices/{BTAddress}/AvailableCommands",
+ *     description="Device-reported catalog of its own local-API commands. Monitor stores this verbatim and relays it to callers (e.g. via MCP) - it never hardcodes which commands exist, see Helper::GetCommandCatalog.",
+ *     operationId="postDeviceAvailableCommands",
+ *     produces={"application/json"},
+ *     @SWG\Parameter(
+ *         description="BT Address of device reporting its catalog",
+ *         in="path",
+ *         name="BTAddress",
+ *         required=true,
+ *         type="string"
+ *     ),
+ *     @SWG\Parameter(
+ *         name="body",
+ *         in="body",
+ *         required=true,
+ *         @SWG\Schema(
+ *             type="object",
+ *             required={"commands"},
+ *             @SWG\Property(property="commands", type="array",
+ *                 @SWG\Items(type="object",
+ *                     @SWG\Property(property="name", type="string"),
+ *                     @SWG\Property(property="path", type="string"),
+ *                     @SWG\Property(property="method", type="string"),
+ *                     @SWG\Property(property="paramsSchema", type="object"),
+ *                     @SWG\Property(property="idempotent", type="boolean"),
+ *                     @SWG\Property(property="description", type="string")
+ *                 )
+ *             )
+ *         ),
+ *     ),
+ *     @SWG\Response(
+ *         response=303,
+ *         description="redirect to device"
+ *     ),
+ *     @SWG\Response(
+ *         response=400,
+ *         description="commands array missing"
+ *     ),
+ *     @SWG\Response(
+ *         response=403,
+ *         description="caller's IP does not match this device's recent reports"
+ *     ),
+ *     security={
+ *       {"api_key": {}}
+ *     }
+ * )
+ */
+$app->post('/api/v1/Devices/{BTAddress}/AvailableCommands', function (Request $request, Response $response) {
+    $BTAddress = $request->getAttribute('BTAddress');
+    $remoteAddr = filter_var($_SERVER['REMOTE_ADDR'] ?? '', FILTER_VALIDATE_IP) ?: null;
+    if (!$this->get('helper')->CheckDeviceIpCorroboration($BTAddress, $remoteAddr)) {
+        error_log("AvailableCommands: IP mismatch for BTAddress=$BTAddress from=$remoteAddr");
+        $response->getBody()->write(json_encode(['error' => 'IP address does not match this device\'s recent reports']));
+        return $response->withStatus(403);
+    }
+
+    $body = json_decode($request->getBody(), true);
+    $commands = is_array($body) ? ($body['commands'] ?? null) : null;
+    if (!is_array($commands)) {
+        $response->getBody()->write(json_encode(['error' => 'commands array required']));
+        return $response->withStatus(400);
+    }
+    error_log("AvailableCommands: BTAddress=$BTAddress from=$remoteAddr commands=" . count($commands));
+
+    $this->get('helper')->RunSql(
+        "UPDATE Devices SET availableCommands = :commands, availableCommandsTime = NOW(), updateTime = NOW() WHERE BTAddress = :BTAddress",
+        ['commands' => json_encode(['commands' => $commands]), 'BTAddress' => $BTAddress]
+    );
+
+    $routeContext = RouteContext::fromRequest($request);
+    $routeParser = $routeContext->getRouteParser();
+    $btAddressUrl = str_replace(':','%3A', $BTAddress);
+    $url = $routeParser->relativeUrlFor('getDevice', ['BTAddress' => $btAddressUrl]);
+    return $response->withStatus(303)->withHeader('Location', $url);
+
+})->setName("postDeviceAvailableCommands");
+
+/**
+ * @SWG\Get(
+ *     path="/api/v1/Devices/{BTAddress}/PendingCommands",
+ *     description="Long-poll (up to ~25s) for commands queued for this device: commands addressed to it directly, plus commands for sibling devices in the same competition that this device should relay (when the sibling is not itself currently polling). See Helper::GetPendingCommandsForPoller.",
+ *     operationId="getDevicePendingCommands",
+ *     produces={"application/json"},
+ *     @SWG\Parameter(
+ *         description="BT Address of the polling device",
+ *         in="path",
+ *         name="BTAddress",
+ *         required=true,
+ *         type="string"
+ *     ),
+ *     @SWG\Response(
+ *         response=200,
+ *         description="pending commands (empty array if none within the poll window)",
+ *         @SWG\Schema(
+ *             type="object",
+ *             @SWG\Property(property="commands", type="array",
+ *                 @SWG\Items(type="object",
+ *                     @SWG\Property(property="commandId", type="integer"),
+ *                     @SWG\Property(property="targetBtAddress", type="string"),
+ *                     @SWG\Property(property="targetLocalIPAddress", type="string"),
+ *                     @SWG\Property(property="path", type="string"),
+ *                     @SWG\Property(property="params", type="object")
+ *                 )
+ *             )
+ *         ),
+ *     ),
+ *     @SWG\Response(
+ *         response=403,
+ *         description="caller's IP does not match this device's recent reports"
+ *     ),
+ *     security={
+ *       {"api_key": {}}
+ *     }
+ * )
+ */
+$app->get('/api/v1/Devices/{BTAddress}/PendingCommands', function (Request $request, Response $response) {
+    $BTAddress = $request->getAttribute('BTAddress');
+    $helper = $this->get('helper');
+
+    $remoteAddr = filter_var($_SERVER['REMOTE_ADDR'] ?? '', FILTER_VALIDATE_IP) ?: null;
+    if (!$helper->CheckDeviceIpCorroboration($BTAddress, $remoteAddr)) {
+        error_log("PendingCommands: IP mismatch for BTAddress=$BTAddress from=$remoteAddr");
+        $response->getBody()->write(json_encode(['error' => 'IP address does not match this device\'s recent reports']));
+        return $response->withStatus(403);
+    }
+
+    $helper->CleanupOldDeviceCommands();
+
+    $deadline = time() + 25;
+    do {
+        $commands = $helper->GetPendingCommandsForPoller($BTAddress);
+        if ($commands || time() >= $deadline) break;
+        sleep(1);
+    } while (true);
+
+    $response->getBody()->write(json_encode(['commands' => $commands]));
+    return $response;
+
+})->setName("getDevicePendingCommands");
+
+/**
+ * @SWG\Post(
+ *     path="/api/v1/Devices/{BTAddress}/CommandResult",
+ *     description="Poller's report on a command it was handed (delivered directly or relayed): the local HTTP status the device's own API returned, or -1 if it couldn't reach/identify the target. See Helper::RecordCommandResult.",
+ *     operationId="postDeviceCommandResult",
+ *     produces={"application/json"},
+ *     @SWG\Parameter(
+ *         description="BT Address of the poller reporting the result",
+ *         in="path",
+ *         name="BTAddress",
+ *         required=true,
+ *         type="string"
+ *     ),
+ *     @SWG\Parameter(
+ *         name="body",
+ *         in="body",
+ *         required=true,
+ *         @SWG\Schema(
+ *             type="object",
+ *             required={"commandId", "targetBtAddress", "status"},
+ *             @SWG\Property(property="commandId", type="integer"),
+ *             @SWG\Property(property="targetBtAddress", type="string"),
+ *             @SWG\Property(property="status", type="integer", description="local HTTP status, or -1 for unreachable/mismatch/local error"),
+ *             @SWG\Property(property="result", type="string", description="human-readable detail, especially for status=-1")
+ *         ),
+ *     ),
+ *     @SWG\Response(
+ *         response=204,
+ *         description="result recorded"
+ *     ),
+ *     @SWG\Response(
+ *         response=400,
+ *         description="missing fields, or command not in-flight for this poller/target"
+ *     ),
+ *     @SWG\Response(
+ *         response=403,
+ *         description="caller's IP does not match this device's recent reports"
+ *     ),
+ *     security={
+ *       {"api_key": {}}
+ *     }
+ * )
+ */
+$app->post('/api/v1/Devices/{BTAddress}/CommandResult', function (Request $request, Response $response) {
+    $BTAddress = $request->getAttribute('BTAddress');
+    $remoteAddr = filter_var($_SERVER['REMOTE_ADDR'] ?? '', FILTER_VALIDATE_IP) ?: null;
+    if (!$this->get('helper')->CheckDeviceIpCorroboration($BTAddress, $remoteAddr)) {
+        error_log("CommandResult: IP mismatch for BTAddress=$BTAddress from=$remoteAddr");
+        $response->getBody()->write(json_encode(['error' => 'IP address does not match this device\'s recent reports']));
+        return $response->withStatus(403);
+    }
+
+    $body = json_decode($request->getBody(), true);
+    if (!is_array($body) || !isset($body['commandId']) || !isset($body['targetBtAddress']) || !array_key_exists('status', $body)) {
+        $response->getBody()->write(json_encode(['error' => 'commandId, targetBtAddress and status required']));
+        return $response->withStatus(400);
+    }
+    error_log("CommandResult: BTAddress=$BTAddress from=$remoteAddr commandId={$body['commandId']} target={$body['targetBtAddress']} status={$body['status']}");
+
+    try {
+        $this->get('helper')->RecordCommandResult($body['commandId'], $BTAddress, $body['targetBtAddress'], $body['status'], $body['result'] ?? null);
+    } catch (InvalidArgumentException $e) {
+        $response->getBody()->write(json_encode(['error' => $e->getMessage()]));
+        return $response->withStatus(400);
+    }
+
+    return $response->withStatus(204);
+
+})->setName("postDeviceCommandResult");
+
+/**
+ * @SWG\Get(
+ *     path="/api/v1/DeviceCommands",
+ *     description="Debug/visibility listing of the device command queue: status (pending/in_flight/done) and the result once one has arrived, newest first. Optional filters.",
+ *     operationId="getDeviceCommands",
+ *     produces={"application/json"},
+ *     @SWG\Parameter(
+ *         description="Only commands where this BTAddress is the target or the poller",
+ *         in="query",
+ *         name="btAddress",
+ *         required=false,
+ *         type="string"
+ *     ),
+ *     @SWG\Parameter(
+ *         description="Only commands with this status (pending/in_flight/done)",
+ *         in="query",
+ *         name="status",
+ *         required=false,
+ *         type="string"
+ *     ),
+ *     @SWG\Parameter(
+ *         description="Max rows (default 100, max 500)",
+ *         in="query",
+ *         name="limit",
+ *         required=false,
+ *         type="integer"
+ *     ),
+ *     @SWG\Response(
+ *         response=200,
+ *         description="DeviceCommands rows, newest first"
+ *     ),
+ *     security={
+ *       {"api_key": {}}
+ *     }
+ * )
+ */
+$app->get('/api/v1/DeviceCommands', function (Request $request, Response $response) {
+    $query = $request->getQueryParams();
+    $conditions = [];
+    $sqlParams = [];
+    if (!empty($query['btAddress'])) {
+        $conditions[] = '(targetBTAddress = :btAddress OR pollerBTAddress = :btAddress2)';
+        $sqlParams['btAddress'] = $query['btAddress'];
+        $sqlParams['btAddress2'] = $query['btAddress'];
+    }
+    if (!empty($query['status'])) {
+        $conditions[] = 'status = :status';
+        $sqlParams['status'] = $query['status'];
+    }
+    $limit = isset($query['limit']) && is_numeric($query['limit']) ? max(1, min(500, (int)$query['limit'])) : 100;
+
+    $sql = 'SELECT * FROM DeviceCommands';
+    if ($conditions) $sql .= ' WHERE ' . implode(' AND ', $conditions);
+    $sql .= ' ORDER BY id DESC LIMIT ' . $limit;
+
+    $rows = $this->get('helper')->QueryAll($sql, $sqlParams);
+    foreach ($rows as &$row) {
+        $row['params'] = $row['params'] === null ? null : json_decode($row['params'], true);
+    }
+    unset($row);
+
+    $response->getBody()->write(json_encode($rows));
+    return $response;
+})->setName("getDeviceCommands");
+
 
 /**
  * @SWG\Post(
@@ -1400,6 +1677,9 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshTopology', function (Request $reques
         ];
         if (isset($node['hopCount'])) {
             $clean['hopCount'] = max(0, (int)$node['hopCount']);
+        }
+        if (isset($node['ageMs'])) {
+            $clean['ageMs'] = max(0, (int)$node['ageMs']);
         }
         if (!empty($node['neighbours']) && is_array($node['neighbours'])) {
             $neighbours = [];
@@ -1506,6 +1786,7 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
         'txBusy' => $intField('txBusy'),
         'allocatedAddresses' => $intField('allocatedAddresses'),
         'epoch' => $intField('epoch'),
+        'allocVersion' => $intField('allocVersion'),
         'overheadPercent' => isset($objectArray['overheadPercent']) ? (float)$objectArray['overheadPercent'] : null,
         'ackTimeoutMs' => $intField('ackTimeoutMs'),
         'standby' => filter_var($objectArray['standby'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0,
@@ -1521,6 +1802,7 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
             "UPDATE {$msCls::$tableName} SET `snapshotTime` = :snapshotTime, `isRoot` = :isRoot, `addr` = :addr, `state` = :state,
                 `parentAddr` = :parentAddr, `hopCount` = :hopCount, `pathCost` = :pathCost, `neighbourCount` = :neighbourCount,
                 `transmitQueue` = :transmitQueue, `txOk` = :txOk, `txBusy` = :txBusy, `allocatedAddresses` = :allocatedAddresses, `epoch` = :epoch,
+                `allocVersion` = :allocVersion,
                 `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby, `updateTime` = NOW()
                 WHERE BTAddress = :BTAddress",
             $values
@@ -1530,7 +1812,8 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
             "INSERT INTO {$msCls::$tableName} SET `BTAddress` = :BTAddress, `snapshotTime` = :snapshotTime, `isRoot` = :isRoot,
                 `addr` = :addr, `state` = :state, `parentAddr` = :parentAddr, `hopCount` = :hopCount, `pathCost` = :pathCost,
                 `neighbourCount` = :neighbourCount, `transmitQueue` = :transmitQueue, `txOk` = :txOk, `txBusy` = :txBusy, `allocatedAddresses` = :allocatedAddresses,
-                `epoch` = :epoch, `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby,
+                `epoch` = :epoch, `allocVersion` = :allocVersion,
+                `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby,
                 `updateTime` = NOW(), `createdTime` = NOW()",
             $values
         );
@@ -3788,7 +4071,7 @@ $app->get('/api/v1/Competitions/{competitionId}/Controls/withDevices', function 
     $sql = "SELECT c.id, c.controlNumber, c.name as controlName, c.description, c.mapX, c.mapY, c.controlType,
                    d.id as deviceId, d.name as deviceName, d.BTAddress as deviceBTAddress,
                    d.headBTAddress as deviceHeadBTAddress,
-                   d.batteryIsLow, IFNULL(ds.batteryLevel, 0) as batteryLevel
+                   d.batteryIsLow, IFNULL(ds.batteryLevel, 0) as batteryLevel, d.localIPAddress
             FROM Controls c
             LEFT JOIN Devices d ON d.controlId = c.id
             LEFT JOIN DeviceStatuses ds ON (ds.Id = (SELECT Id FROM DeviceStatuses WHERE BTAddress = d.BTAddress ORDER BY createdTime DESC LIMIT 1))
@@ -3816,7 +4099,10 @@ $app->get('/api/v1/Competitions/{competitionId}/MeshTopology', function (Request
     $err = $helper->requireCompetitionViewAccess($response, $competitionId);
     if ($err) return $err;
 
-    $response->getBody()->write(json_encode($helper->BuildCompetitionMeshTopology($competitionId)));
+    $topology = $helper->BuildCompetitionMeshTopology($competitionId);
+    $rawSnapshot = $helper->GetRawMeshSnapshot($competitionId);
+    $topology['rawNodes'] = $rawSnapshot ? $rawSnapshot['nodes'] : [];
+    $response->getBody()->write(json_encode($topology));
     return $response;
 })->setName("getCompetitionMeshTopology");
 

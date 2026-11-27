@@ -70,7 +70,11 @@ class AuthorizationMap {
             'getWiRocBLEAPIReleaseUpgradeScripts',
             'getWiRocPython2ReleaseUpgradeScripts',
 	    'deleteDeviceById',
-	    'postDeviceAccessGrant');
+	    'postDeviceAccessGrant',
+	    'postDeviceAvailableCommands',
+	    'getDevicePendingCommands',
+	    'postDeviceCommandResult',
+	    'getDeviceCommands');
 
             //'postCreateTables', 'postReleaseStatus', 
             //'deleteReleaseStatus', 'postWiRocPython2Release', 

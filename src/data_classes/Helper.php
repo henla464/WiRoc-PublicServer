@@ -335,6 +335,27 @@ class Helper
 					UNIQUE INDEX idx_competitionmaps_competitionid (competitionId))';
 			$stmt = $this->db->query($sql);
 
+			$sql = 'ALTER TABLE Devices ADD COLUMN IF NOT EXISTS lastPollTime datetime';
+			$stmt = $this->db->query($sql);
+			$sql = 'ALTER TABLE Devices ADD COLUMN IF NOT EXISTS availableCommands text';
+			$stmt = $this->db->query($sql);
+			$sql = 'ALTER TABLE Devices ADD COLUMN IF NOT EXISTS availableCommandsTime datetime';
+			$stmt = $this->db->query($sql);
+
+			$sql = "CREATE TABLE IF NOT EXISTS DeviceCommands (id int NOT NULL AUTO_INCREMENT, competitionId int NOT NULL,
+					targetBTAddress varchar(50) NOT NULL, pollerBTAddress varchar(50), commandName varchar(100) NOT NULL,
+					path varchar(100) NOT NULL, isIdempotent boolean NOT NULL DEFAULT 0, params text,
+					status varchar(20) NOT NULL DEFAULT 'pending', resultStatus int, resultText text, createdByUserId int,
+					deliveredTime datetime, resultTime datetime, updateTime datetime, createdTime datetime,
+					FOREIGN KEY(competitionId) REFERENCES Competitions(id), PRIMARY KEY (id))";
+			$stmt = $this->db->query($sql);
+
+			$sql = "CREATE TABLE IF NOT EXISTS DevicePollerLinks (id int NOT NULL AUTO_INCREMENT, pollerBTAddress varchar(50) NOT NULL,
+					targetBTAddress varchar(50) NOT NULL, lastSuccessTime datetime, lastFailureTime datetime,
+					updateTime datetime, createdTime datetime, PRIMARY KEY (id),
+					UNIQUE INDEX idx_devicepollerlinks_poller_target (pollerBTAddress, targetBTAddress))";
+			$stmt = $this->db->query($sql);
+
 		$res = new CommandResponse();
 		$res->code = 0;
 		$res->message = "Tables created";
@@ -474,6 +495,32 @@ class Helper
         $stmt = $this->db->query($sql);
         $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS txBusy int";
         $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS allocVersion int";
+        $stmt = $this->db->query($sql);
+
+        $columns3 = [
+            "lastPollTime datetime",
+            "availableCommands text",
+            "availableCommandsTime datetime"
+        ];
+        foreach ($columns3 as $col) {
+            $sql = "ALTER TABLE Devices ADD COLUMN IF NOT EXISTS $col";
+            $stmt = $this->db->query($sql);
+        }
+
+        $sql = "CREATE TABLE IF NOT EXISTS DeviceCommands (id int NOT NULL AUTO_INCREMENT, competitionId int NOT NULL,
+                targetBTAddress varchar(50) NOT NULL, pollerBTAddress varchar(50), commandName varchar(100) NOT NULL,
+                path varchar(100) NOT NULL, isIdempotent boolean NOT NULL DEFAULT 0, params text,
+                status varchar(20) NOT NULL DEFAULT 'pending', resultStatus int, resultText text, createdByUserId int,
+                deliveredTime datetime, resultTime datetime, updateTime datetime, createdTime datetime,
+                FOREIGN KEY(competitionId) REFERENCES Competitions(id), PRIMARY KEY (id))";
+        $stmt = $this->db->query($sql);
+
+        $sql = "CREATE TABLE IF NOT EXISTS DevicePollerLinks (id int NOT NULL AUTO_INCREMENT, pollerBTAddress varchar(50) NOT NULL,
+                targetBTAddress varchar(50) NOT NULL, lastSuccessTime datetime, lastFailureTime datetime,
+                updateTime datetime, createdTime datetime, PRIMARY KEY (id),
+                UNIQUE INDEX idx_devicepollerlinks_poller_target (pollerBTAddress, targetBTAddress))";
+        $stmt = $this->db->query($sql);
 
         $res = new CommandResponse();
         $res->code = 0;
@@ -521,6 +568,28 @@ class Helper
         $sql .= $sortSql . ' ' . $limitSql;
 
         return $this->GetAllBySql($cls, $sql, $sqlParam);
+    }
+
+    /**
+     * Raw root-uploaded snapshot, every allocated address included (ghost/unresolved ones too) - unlike
+     * BuildCompetitionMeshTopology, which filters down to drawable/resolved devices only. Same snapshot
+     * selection (freshest root upload for the competition) as that method, just no filtering of the rows.
+     */
+    public function GetRawMeshSnapshot($competitionId) {
+        $mtCls = MeshTopology::class;
+        $snapshotSql = "SELECT m.* FROM {$mtCls::$tableName} m JOIN Devices d ON d.BTAddress = m.BTAddress
+            WHERE d.competitionId = :competitionId AND m.isRoot = 1
+              AND m.updateTime > DATE_ADD(SYSDATE(), INTERVAL -10 MINUTE)
+            ORDER BY m.snapshotTime DESC LIMIT 1";
+        $snapshot = $this->GetBySql($mtCls, $snapshotSql, ['competitionId' => $competitionId]);
+        if (!$snapshot) return null;
+        $nodes = json_decode($snapshot->nodes, true);
+        return [
+            'rootBTAddress' => $snapshot->BTAddress,
+            'snapshotTime' => (int)$snapshot->snapshotTime,
+            'updateTime' => $snapshot->updateTime,
+            'nodes' => is_array($nodes) ? $nodes : [],
+        ];
     }
 
     public function BuildCompetitionMeshTopology($competitionId) {
@@ -588,12 +657,25 @@ class Helper
 
             $state = $stateByBTAddress[$device->BTAddress] ?? null;
             $topologyHopCount = isset($node['hopCount']) ? (int)$node['hopCount'] : null;
+
+            // Direct MeshState parent (the device's own heartbeat report), separate from parentBTAddress
+            // above (the root's topology-blob view) - the two can disagree, see parentBTAddress's own lag.
+            $directParentBTAddress = null;
+            if ($state && $state->parentAddr !== null) {
+                $directParentAddr = (int)$state->parentAddr;
+                if ($directParentAddr > 0 && isset($addrToDeviceId[$directParentAddr]) && $addrToDeviceId[$directParentAddr] !== $deviceId) {
+                    $directParentDevice = $deviceByDeviceId[$addrToDeviceId[$directParentAddr]] ?? null;
+                    if ($isDrawable($directParentDevice)) $directParentBTAddress = $directParentDevice->BTAddress;
+                }
+            }
+
             $nodes[] = [
                 'BTAddress' => $device->BTAddress,
                 'deviceId' => $deviceId,
                 'addr' => (int)$node['addr'],
                 'isRoot' => $device->BTAddress === $snapshot->BTAddress,
                 'parentBTAddress' => $isDrawable($parentDevice) ? $parentDevice->BTAddress : null,
+                'directParentBTAddress' => $directParentBTAddress,
                 'hopCount' => $state && $state->hopCount !== null ? (int)$state->hopCount : $topologyHopCount,
                 'state' => $state ? (int)$state->state : null,
                 'pathCost' => $state && $state->pathCost !== null ? (int)$state->pathCost : null,
@@ -638,10 +720,35 @@ class Helper
             }
         }
 
+        // parentBTAddress (from each node's own `parent` field) and the neighbour-cost table (from its
+        // `neighbours` field) are populated independently by firmware, on different timing, before the
+        // whole tree gets rolled up and uploaded by the root in one shot - so a node can already have a
+        // resolved parent while its (or the parent's) neighbour-cost entry for that pair hasn't landed in
+        // this particular snapshot yet. Without this, that pair would show "parent: X" in text but draw no
+        // line until a later snapshot catches up. Ensure every resolved parent relationship is drawable,
+        // cost=null meaning "known parent, cost not yet reported" rather than "no link".
+        $deviceIdByBTAddress = [];
+        foreach ($deviceByDeviceId as $did => $dev) { $deviceIdByBTAddress[$dev->BTAddress] = $did; }
+        foreach ($nodes as $node) {
+            if ($node['parentBTAddress'] === null) continue;
+            $toDeviceId = $deviceIdByBTAddress[$node['parentBTAddress']] ?? null;
+            if ($toDeviceId === null) continue;
+            $fromDeviceId = $node['deviceId'];
+            $key = $fromDeviceId < $toDeviceId ? "$fromDeviceId|$toDeviceId" : "$toDeviceId|$fromDeviceId";
+            if (!isset($links[$key])) {
+                $links[$key] = [
+                    'fromBTAddress' => $node['BTAddress'],
+                    'toBTAddress' => $node['parentBTAddress'],
+                    'cost' => null,
+                ];
+            }
+        }
+
         $rootState = $stateByBTAddress[$snapshot->BTAddress] ?? null;
         if ($rootState) {
             $res['health'] = [
                 'epoch' => $rootState->epoch !== null ? (int)$rootState->epoch : null,
+                'allocVersion' => $rootState->allocVersion !== null ? (int)$rootState->allocVersion : null,
                 'allocatedAddresses' => $rootState->allocatedAddresses !== null ? (int)$rootState->allocatedAddresses : null,
                 'overheadPercent' => $rootState->overheadPercent !== null ? (float)$rootState->overheadPercent : null,
                 'ackTimeoutMs' => $rootState->ackTimeoutMs !== null ? (int)$rootState->ackTimeoutMs : null,
@@ -720,6 +827,367 @@ class Helper
                     OR c.id IN (SELECT ca.competitionId FROM CompetitionAccesses ca WHERE ca.UserId = :userId2))
                 OR d.BTAddress IN (SELECT da.BTAddress FROM DeviceAccesses da WHERE da.UserId = :userId3)) LIMIT 1";
         return $this->QueryAll($sql, ['BTAddress' => $BTAddress, 'userId1' => $userId, 'userId2' => $userId, 'userId3' => $userId]) !== [];
+    }
+
+    /**
+     * Check if a user has an explicit DeviceAccesses grant for a device - deliberately narrower than
+     * UserCanMonitorDevice (which also allows access via competition ownership) and never bypassed for
+     * admins. Used where "granted this specific device" must mean exactly that, nothing broader.
+     */
+    public function UserHasExplicitDeviceGrant($userId, $BTAddress) {
+        return $this->QueryAll(
+            "SELECT 1 FROM DeviceAccesses WHERE BTAddress = :BTAddress AND UserId = :userId LIMIT 1",
+            ['BTAddress' => $BTAddress, 'userId' => $userId]
+        ) !== [];
+    }
+
+    public function CreateCompetition($name, $createdByUserId) {
+        $this->RunSql("INSERT INTO Competitions (name, createdByUserId, updateTime, createdTime) VALUES (:name, :createdByUserId, NOW(), NOW())",
+            ['name' => $name, 'createdByUserId' => $createdByUserId]);
+        return (int)$this->db->lastInsertId();
+    }
+
+    public function RenameCompetition($competitionId, $name) {
+        $this->RunSql("UPDATE Competitions SET name = :name, updateTime = NOW() WHERE id = :id", ['name' => $name, 'id' => $competitionId]);
+    }
+
+    /**
+     * Same uniqueness rule as the web's postControl: controlNumber must be unique within the competition
+     * for that controlType.
+     */
+    public function CreateControl($competitionId, $controlNumber, $name, $description, $controlType) {
+        if ($this->QueryAll("SELECT id FROM Controls WHERE competitionId = :competitionId AND controlType = :controlType AND controlNumber = :controlNumber",
+            ['competitionId' => $competitionId, 'controlType' => $controlType, 'controlNumber' => $controlNumber])) {
+            throw new InvalidArgumentException("Control number $controlNumber already exists in this competition");
+        }
+        $this->RunSql("INSERT INTO Controls (competitionId, controlNumber, name, description, controlType, updateTime, createdTime)
+            VALUES (:competitionId, :controlNumber, :name, :description, :controlType, NOW(), NOW())",
+            ['competitionId' => $competitionId, 'controlNumber' => $controlNumber, 'name' => $name, 'description' => $description, 'controlType' => $controlType]);
+        return (int)$this->db->lastInsertId();
+    }
+
+    public function UpdateControl($controlId, $name, $description, $controlNumber) {
+        $rows = $this->QueryAll("SELECT competitionId, controlType FROM Controls WHERE id = :id", ['id' => $controlId]);
+        if (!$rows) throw new InvalidArgumentException("No control with id $controlId");
+
+        if ($controlNumber !== null && $this->QueryAll(
+            "SELECT id FROM Controls WHERE competitionId = :competitionId AND controlType = :controlType AND controlNumber = :controlNumber AND id != :id",
+            ['competitionId' => $rows[0]['competitionId'], 'controlType' => $rows[0]['controlType'], 'controlNumber' => $controlNumber, 'id' => $controlId]
+        )) {
+            throw new InvalidArgumentException("Control number $controlNumber already exists in this competition");
+        }
+
+        $sets = [];
+        $params = ['id' => $controlId];
+        if ($name !== null) { $sets[] = 'name = :name'; $params['name'] = $name; }
+        if ($description !== null) { $sets[] = 'description = :description'; $params['description'] = $description; }
+        if ($controlNumber !== null) { $sets[] = 'controlNumber = :controlNumber'; $params['controlNumber'] = $controlNumber; }
+        if (!$sets) return;
+        $sets[] = 'updateTime = NOW()';
+        $this->RunSql("UPDATE Controls SET " . implode(', ', $sets) . " WHERE id = :id", $params);
+    }
+
+    /**
+     * Same as the web's deleteControl: a plain delete, no cleanup of Devices.controlId rows that pointed
+     * at it (there's no FK there either) - pre-existing behavior, not something new introduced here.
+     */
+    public function DeleteControl($controlId) {
+        if (!$this->QueryAll("SELECT id FROM Controls WHERE id = :id", ['id' => $controlId])) {
+            throw new InvalidArgumentException("No control with id $controlId");
+        }
+        $this->RunSql("DELETE FROM Controls WHERE id = :id", ['id' => $controlId]);
+    }
+
+    /**
+     * Same effect as the web's postDeviceSetCompetition: clears controlId when the competition actually
+     * changes, since a control assignment from the old competition can't carry over to the new one.
+     */
+    public function AssignDeviceToCompetition($btAddress, $competitionId, $userId) {
+        $deviceRows = $this->QueryAll("SELECT competitionId FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+        if (!$deviceRows) throw new InvalidArgumentException("No device with BTAddress $btAddress");
+        if (!$this->QueryAll("SELECT id FROM Competitions WHERE id = :id", ['id' => $competitionId])) {
+            throw new InvalidArgumentException("No competition with id $competitionId");
+        }
+
+        $competitionChanged = $deviceRows[0]['competitionId'] != $competitionId;
+        $sql = $competitionChanged
+            ? "UPDATE Devices SET competitionId = :competitionId, competitionIdSetByUserId = :userId, controlId = NULL, updateTime = NOW() WHERE BTAddress = :btAddress"
+            : "UPDATE Devices SET competitionId = :competitionId, competitionIdSetByUserId = :userId, updateTime = NOW() WHERE BTAddress = :btAddress";
+        $this->RunSql($sql, ['competitionId' => $competitionId, 'userId' => $userId, 'btAddress' => $btAddress]);
+    }
+
+    public function UpdateDeviceDescription($btAddress, $description) {
+        if (!$this->QueryAll("SELECT 1 FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress])) {
+            throw new InvalidArgumentException("No device with BTAddress $btAddress");
+        }
+        $this->RunSql("UPDATE Devices SET description = :description, updateTime = NOW() WHERE BTAddress = :btAddress",
+            ['description' => $description, 'btAddress' => $btAddress]);
+    }
+
+    /**
+     * Delete a queued command outright - 'done' ones are left alone since there's a recorded result to
+     * preserve; only pending/in_flight ones (no result yet) are removed by this.
+     */
+    public function CancelDeviceCommand($commandId) {
+        $rows = $this->QueryAll("SELECT status FROM DeviceCommands WHERE id = :id", ['id' => $commandId]);
+        if (!$rows) throw new InvalidArgumentException("No command with id $commandId");
+        if ($rows[0]['status'] === 'done') {
+            throw new InvalidArgumentException("Command $commandId is already done - nothing to cancel");
+        }
+        $this->RunSql("DELETE FROM DeviceCommands WHERE id = :id", ['id' => $commandId]);
+    }
+
+    /**
+     * Same logic as the web's postDeviceSetControl: controlId directly (must belong to the device's own
+     * competition), or controlType ('Repeater'/'Receiver') + controlNumber to find-or-create that control,
+     * or neither to clear the assignment.
+     */
+    public function SetDeviceControl($btAddress, $controlId, $controlType, $controlNumber) {
+        $cls = Device::class;
+        $device = $this->GetBySql($cls, "SELECT * FROM {$cls::$tableName} WHERE BTAddress = :BTAddress", ['BTAddress' => $btAddress]);
+        if (!$device) throw new InvalidArgumentException("No device with BTAddress $btAddress");
+
+        if ($controlType !== null && !in_array($controlType, ['Repeater', 'Receiver'], true)) {
+            throw new InvalidArgumentException("controlType must be 'Repeater' or 'Receiver'");
+        }
+
+        if ($controlType !== null && $controlNumber) {
+            $controlCls = Control::class;
+            $sql = "SELECT * FROM {$controlCls::$tableName} WHERE competitionId = :competitionId AND controlType = :controlType AND controlNumber = :controlNumber";
+            $control = $this->GetBySql($controlCls, $sql, [
+                'competitionId' => $device->competitionId,
+                'controlType' => $controlType,
+                'controlNumber' => $controlNumber
+            ]);
+            if ($control) {
+                $controlId = $control->id;
+            } else {
+                try {
+                    $insertData = [
+                        'competitionId' => $device->competitionId,
+                        'controlNumber' => $controlNumber,
+                        'controlType' => $controlType,
+                        'name' => $controlType . ' ' . $controlNumber
+                    ];
+                    $controlId = $this->Insert($controlCls, $insertData, $controlCls::$tableName);
+                } catch (\PDOException $e) {
+                    $control = $this->GetBySql($controlCls, $sql, [
+                        'competitionId' => $device->competitionId,
+                        'controlType' => $controlType,
+                        'controlNumber' => $controlNumber
+                    ]);
+                    if ($control) $controlId = $control->id;
+                }
+            }
+        }
+
+        // Always re-validate, regardless of how controlId was set (passed directly, or just
+        // found/created above) - closes the gap where a bogus controlType value used to skip this.
+        if ($controlId !== null) {
+            $controlCls = Control::class;
+            $control = $this->Get($controlCls, $controlCls::$tableName, $controlId);
+            if (!$control || $control->competitionId != $device->competitionId) {
+                throw new InvalidArgumentException("Control does not belong to the device's competition");
+            }
+        }
+
+        if ($controlId !== null) {
+            $this->RunSql("UPDATE {$cls::$tableName} SET `controlId` = :controlId, `updateTime` = NOW() WHERE BTAddress = :BTAddress",
+                ['BTAddress' => $btAddress, 'controlId' => $controlId]);
+        } else {
+            $this->RunSql("UPDATE {$cls::$tableName} SET `controlId` = NULL, `updateTime` = NOW() WHERE BTAddress = :BTAddress",
+                ['BTAddress' => $btAddress]);
+        }
+    }
+
+    /**
+     * Device-reported catalog of callable local-API commands (set via AvailableCommands). Monitor never
+     * hardcodes this list - it only relays whatever the device said, falling back to a sibling device's
+     * catalog in the same competition if this one hasn't reported yet (devices in one competition are
+     * assumed to run the same WiRoc-Python-2 version and expose the same commands).
+     */
+    /**
+     * Weak corroboration against device impersonation under the shared api_key (BTAddress is a claim, not
+     * a credential): if we've seen a fresh publicIPAddress for this BTAddress recently, a request claiming
+     * to be it from a different public IP is suspicious. Does not stop a device on the same LAN impersonating
+     * a sibling (inherent to the relay design, which requires LAN siblings to trust each other) - only
+     * cross-network impersonation. Returns true (allow) whenever there's nothing fresh to compare against.
+     */
+    public function CheckDeviceIpCorroboration($btAddress, $remoteAddr) {
+        if ($remoteAddr === null) return true;
+        $rows = $this->QueryAll("SELECT publicIPAddress, TIMESTAMPDIFF(SECOND, ipAddressTime, NOW()) ipAge FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+        if (!$rows || $rows[0]['publicIPAddress'] === null || $rows[0]['ipAge'] === null || (int)$rows[0]['ipAge'] > 600) return true;
+        return $rows[0]['publicIPAddress'] === $remoteAddr;
+    }
+
+    public function GetCommandCatalog($btAddress) {
+        $rows = $this->QueryAll("SELECT availableCommands FROM Devices WHERE BTAddress = :btAddress AND availableCommands IS NOT NULL", ['btAddress' => $btAddress]);
+        if ($rows) return json_decode($rows[0]['availableCommands'], true);
+
+        $deviceRows = $this->QueryAll("SELECT competitionId FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+        $competitionId = $deviceRows ? $deviceRows[0]['competitionId'] : null;
+        if ($competitionId === null) return null;
+
+        $fallback = $this->QueryAll("SELECT availableCommands FROM Devices WHERE competitionId = :competitionId AND availableCommands IS NOT NULL
+            ORDER BY availableCommandsTime DESC LIMIT 1", ['competitionId' => $competitionId]);
+        return $fallback ? json_decode($fallback[0]['availableCommands'], true) : null;
+    }
+
+    /**
+     * Queue a command for a device. command_name is validated against GetCommandCatalog - this is what makes
+     * it an allow-list instead of a raw-path passthrough. path/isIdempotent are copied from the catalog entry
+     * at queue time so a device changing its reported catalog later can't change an already-queued command's behavior.
+     */
+    public function QueueDeviceCommand($targetBTAddress, $commandName, $params, $createdByUserId) {
+        $deviceRows = $this->QueryAll("SELECT competitionId FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $targetBTAddress]);
+        if (!$deviceRows) throw new InvalidArgumentException("No device with BTAddress $targetBTAddress");
+
+        $catalog = $this->GetCommandCatalog($targetBTAddress);
+        $commands = is_array($catalog) ? ($catalog['commands'] ?? $catalog) : [];
+        $entry = null;
+        foreach ($commands as $c) {
+            if (($c['name'] ?? null) === $commandName) { $entry = $c; break; }
+        }
+        if ($entry === null) throw new InvalidArgumentException("Unknown command '$commandName' for device $targetBTAddress");
+
+        $isIdempotent = empty($entry['idempotent']) ? 0 : 1;
+        if (self::looksDestructive($entry['path'] ?? '', $commandName)) $isIdempotent = 0;
+
+        $this->RunSql("INSERT INTO DeviceCommands (competitionId, targetBTAddress, commandName, path, isIdempotent, params, status, createdByUserId, updateTime, createdTime)
+            VALUES (:competitionId, :targetBTAddress, :commandName, :path, :isIdempotent, :params, 'pending', :createdByUserId, NOW(), NOW())", [
+            'competitionId' => $deviceRows[0]['competitionId'],
+            'targetBTAddress' => $targetBTAddress,
+            'commandName' => $commandName,
+            'path' => $entry['path'] ?? '',
+            'isIdempotent' => $isIdempotent,
+            'params' => $params === null ? null : json_encode($params),
+            'createdByUserId' => $createdByUserId,
+        ]);
+        return (int)$this->db->lastInsertId();
+    }
+
+    /**
+     * Safety floor, not an allow-list: regardless of what a device's self-reported catalog claims, never
+     * trust "idempotent" for a command that looks destructive by name - closes the case where a poisoned
+     * catalog marks e.g. restart/shutdown as safe-to-retry, which would otherwise double-fire it.
+     */
+    private static function looksDestructive($path, $commandName) {
+        $haystack = strtolower($path . ' ' . $commandName);
+        foreach (['restart', 'shutdown', 'delete', 'drop', 'wipe', 'format', 'factoryreset'] as $pattern) {
+            if (strpos($haystack, $pattern) !== false) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Drop DeviceCommands rows older than 15 minutes regardless of status - pending/in_flight ones that
+     * never got picked up or never got a result, and done ones that already have. No scheduled job exists
+     * on this host, so this piggybacks on PendingCommands traffic (already frequent while anyone is
+     * long-polling); a competition with nobody currently polling won't get swept until polling resumes.
+     * ponytail: opportunistic sweep tied to poll traffic, add a real cron/webcron hit if that gap matters.
+     */
+    public function CleanupOldDeviceCommands() {
+        $this->RunSql("DELETE FROM DeviceCommands WHERE createdTime < NOW() - INTERVAL 15 MINUTE", []);
+    }
+
+    /**
+     * Commands for a poller to execute, long-polled from PendingCommands. Direct: commands addressed to
+     * $btAddress itself. Relay: pending commands for siblings in the same competition that are NOT themselves
+     * currently polling (stale lastPollTime) - routed to a DevicePollerLinks pairing with a recent success if
+     * one exists and $btAddress is that poller, otherwise first-poller-to-ask wins (guarded by the conditional
+     * UPDATE so a command can't be handed to two pollers at once).
+     */
+    public function GetPendingCommandsForPoller($btAddress) {
+        $this->RunSql("UPDATE Devices SET lastPollTime = NOW() WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+
+        $deviceRows = $this->QueryAll("SELECT competitionId FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+        if (!$deviceRows) return [];
+        $competitionId = $deviceRows[0]['competitionId'];
+
+        $commands = [];
+
+        $direct = $this->QueryAll("SELECT id, targetBTAddress, path, params FROM DeviceCommands
+            WHERE targetBTAddress = :btAddress AND status = 'pending'", ['btAddress' => $btAddress]);
+        foreach ($direct as $c) {
+            $stmt = $this->db->prepare("UPDATE DeviceCommands SET status = 'in_flight', pollerBTAddress = :poller, deliveredTime = NOW(), updateTime = NOW()
+                WHERE id = :id AND status = 'pending'");
+            $stmt->execute(['poller' => $btAddress, 'id' => $c['id']]);
+            if ($stmt->rowCount() === 0) continue;
+            $commands[] = [
+                'commandId' => (int)$c['id'],
+                'targetBtAddress' => $c['targetBTAddress'],
+                'targetLocalIPAddress' => null,
+                'path' => $c['path'],
+                'params' => $c['params'] === null ? null : json_decode($c['params'], true),
+            ];
+        }
+
+        if ($competitionId !== null) {
+            $relayCandidates = $this->QueryAll("SELECT dc.id, dc.targetBTAddress, dc.path, dc.params, d.localIPAddress,
+                    pl.pollerBTAddress preferredPoller
+                FROM DeviceCommands dc
+                JOIN Devices d ON d.BTAddress = dc.targetBTAddress
+                LEFT JOIN DevicePollerLinks pl ON pl.targetBTAddress = dc.targetBTAddress
+                    AND pl.lastSuccessTime IS NOT NULL
+                    AND (pl.lastFailureTime IS NULL OR pl.lastFailureTime < pl.lastSuccessTime)
+                WHERE dc.status = 'pending' AND dc.competitionId = :competitionId
+                    AND dc.targetBTAddress != :btAddress
+                    AND (d.lastPollTime IS NULL OR d.lastPollTime < NOW() - INTERVAL 30 SECOND)",
+                ['competitionId' => $competitionId, 'btAddress' => $btAddress]);
+
+            foreach ($relayCandidates as $c) {
+                if ($c['preferredPoller'] !== null && $c['preferredPoller'] !== $btAddress) continue;
+
+                $stmt = $this->db->prepare("UPDATE DeviceCommands SET status = 'in_flight', pollerBTAddress = :poller, deliveredTime = NOW(), updateTime = NOW()
+                    WHERE id = :id AND status = 'pending'");
+                $stmt->execute(['poller' => $btAddress, 'id' => $c['id']]);
+                if ($stmt->rowCount() === 0) continue;
+
+                $commands[] = [
+                    'commandId' => (int)$c['id'],
+                    'targetBtAddress' => $c['targetBTAddress'],
+                    'targetLocalIPAddress' => $c['localIPAddress'],
+                    'path' => $c['path'],
+                    'params' => $c['params'] === null ? null : json_decode($c['params'], true),
+                ];
+            }
+        }
+
+        return $commands;
+    }
+
+    /**
+     * A poller's report on a command it was handed. Success -> done, remember the pairing. Failure on a
+     * non-idempotent command (isIdempotent=false, from the device's own catalog report) -> done, no requeue:
+     * a device that reboots before POSTing a result must not get restarted/shut down/wiped twice. Failure on
+     * an idempotent command -> back to pending so a later poll can try a different relay candidate.
+     */
+    public function RecordCommandResult($commandId, $pollerBTAddress, $targetBTAddress, $status, $result) {
+        $rows = $this->QueryAll("SELECT id, targetBTAddress, pollerBTAddress, isIdempotent, status FROM DeviceCommands WHERE id = :id", ['id' => $commandId]);
+        if (!$rows) throw new InvalidArgumentException("No command with id $commandId");
+        $cmd = $rows[0];
+        if ($cmd['status'] !== 'in_flight' || $cmd['pollerBTAddress'] !== $pollerBTAddress || $cmd['targetBTAddress'] !== $targetBTAddress) {
+            throw new InvalidArgumentException("Command $commandId is not in-flight for poller $pollerBTAddress/target $targetBTAddress");
+        }
+
+        $success = is_numeric($status) && (int)$status >= 200 && (int)$status < 300;
+        $resultText = is_string($result) ? $result : json_encode($result);
+
+        if ($success) {
+            $this->RunSql("UPDATE DeviceCommands SET status = 'done', resultStatus = :status, resultText = :result, resultTime = NOW(), updateTime = NOW() WHERE id = :id",
+                ['status' => (int)$status, 'result' => $resultText, 'id' => $commandId]);
+        } elseif ($cmd['isIdempotent']) {
+            $this->RunSql("UPDATE DeviceCommands SET status = 'pending', pollerBTAddress = NULL, resultStatus = :status, resultText = :result, resultTime = NOW(), updateTime = NOW() WHERE id = :id",
+                ['status' => (int)$status, 'result' => $resultText, 'id' => $commandId]);
+        } else {
+            $this->RunSql("UPDATE DeviceCommands SET status = 'done', resultStatus = :status, resultText = :result, resultTime = NOW(), updateTime = NOW() WHERE id = :id",
+                ['status' => (int)$status, 'result' => $resultText, 'id' => $commandId]);
+        }
+
+        $column = $success ? 'lastSuccessTime' : 'lastFailureTime';
+        $this->RunSql("INSERT INTO DevicePollerLinks (pollerBTAddress, targetBTAddress, $column, updateTime, createdTime)
+            VALUES (:poller, :target, NOW(), NOW(), NOW())
+            ON DUPLICATE KEY UPDATE $column = NOW(), updateTime = NOW()", ['poller' => $pollerBTAddress, 'target' => $targetBTAddress]);
     }
 
     /**

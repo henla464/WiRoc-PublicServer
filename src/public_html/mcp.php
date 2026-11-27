@@ -1,8 +1,8 @@
 <?php
 /**
- * Streamable-HTTP MCP endpoint (stateless, tools only) for read-only WiRoc monitoring.
- * Separate from slim.php: no session, no AuthorizationMap. Authenticated either with the shared
- * mcp_api_key (sees all competitions) or with a per-user token from mcptokens.html (that user's access).
+ * Streamable-HTTP MCP endpoint (stateless, tools only) for WiRoc monitoring and device commands.
+ * Separate from slim.php: no session, no AuthorizationMap. Every caller authenticates with a per-user
+ * token from mcptokens.html - there is no shared/admin bypass key, every connection is a specific user.
  */
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
@@ -42,9 +42,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 
 $configFile = __DIR__ . '/../config/config.ini';
 $ini = file_exists($configFile) ? @parse_ini_file($configFile, true) : false;
-$mcpKey = is_array($ini) ? (string)($ini['api']['mcp_api_key'] ?? '') : '';
-if ($mcpKey === '' || !is_array($ini)) {
-    error_log('mcp.php: mcp_api_key missing in config.ini');
+if (!is_array($ini)) {
+    error_log('mcp.php: config.ini missing or unreadable');
     mcpRespond(500, mcpError(null, -32603, 'Server not configured'));
 }
 
@@ -75,38 +74,30 @@ $helperFactory = function () use (&$helper, $ini) {
     return $helper;
 };
 
-// $principal: null = the shared mcp_api_key (all competitions); otherwise a user token's person.
-$principal = null;
-if ($providedKey === '') {
+// $principal: always a specific user's identity - every token is a per-user wiroc_<hex> from mcptokens.html.
+if ($providedKey === '' || strpos($providedKey, 'wiroc_') !== 0) {
     header('WWW-Authenticate: Bearer realm="wiroc-mcp"');
     mcpRespond(401, mcpError(null, -32001, 'Unauthorized'));
 }
-if (!hash_equals($mcpKey, $providedKey)) {
-    // user tokens are minted as wiroc_<48 hex>; skip the DB for anything else
-    if (strpos($providedKey, 'wiroc_') !== 0) {
+try {
+    $h = $helperFactory();
+    $rows = $h->QueryAll(
+        "SELECT t.id tokenId, u.id userId, u.isAdmin isAdmin FROM McpTokens t JOIN Users u ON u.id = t.UserId WHERE t.tokenHash = :tokenHash",
+        ['tokenHash' => hash('sha256', $providedKey)]
+    );
+    if (!$rows) {
         header('WWW-Authenticate: Bearer realm="wiroc-mcp"');
         mcpRespond(401, mcpError(null, -32001, 'Unauthorized'));
     }
+    $principal = ['userId' => (int)$rows[0]['userId'], 'isAdmin' => !empty($rows[0]['isAdmin'])];
     try {
-        $h = $helperFactory();
-        $rows = $h->QueryAll(
-            "SELECT t.id tokenId, u.id userId, u.isAdmin isAdmin FROM McpTokens t JOIN Users u ON u.id = t.UserId WHERE t.tokenHash = :tokenHash",
-            ['tokenHash' => hash('sha256', $providedKey)]
-        );
-        if (!$rows) {
-            header('WWW-Authenticate: Bearer realm="wiroc-mcp"');
-            mcpRespond(401, mcpError(null, -32001, 'Unauthorized'));
-        }
-        $principal = ['userId' => (int)$rows[0]['userId'], 'isAdmin' => !empty($rows[0]['isAdmin'])];
-        try {
-            $h->RunSql("UPDATE McpTokens SET lastUsedTime = NOW() WHERE id = :id", ['id' => (int)$rows[0]['tokenId']]);
-        } catch (Throwable $e) {
-            // lastUsedTime is informational; never fail the request for it
-        }
-    } catch (PDOException $e) {
-        error_log('mcp.php: token lookup failed: ' . $e->getMessage());
-        mcpRespond(503, mcpError(null, -32603, 'Database unavailable, try again later'));
+        $h->RunSql("UPDATE McpTokens SET lastUsedTime = NOW() WHERE id = :id", ['id' => (int)$rows[0]['tokenId']]);
+    } catch (Throwable $e) {
+        // lastUsedTime is informational; never fail the request for it
     }
+} catch (PDOException $e) {
+    error_log('mcp.php: token lookup failed: ' . $e->getMessage());
+    mcpRespond(503, mcpError(null, -32603, 'Database unavailable, try again later'));
 }
 
 $raw = file_get_contents('php://input');
@@ -135,9 +126,10 @@ switch ($method) {
                 'protocolVersion' => $protocol,
                 'capabilities' => ['tools' => (object)[]],
                 'serverInfo' => ['name' => 'wiroc-monitor', 'version' => '1.0.0'],
-                'instructions' => 'Read-only monitoring of WiRoc orienteering devices and LoRa mesh. '
+                'instructions' => 'Monitoring of WiRoc orienteering devices and LoRa mesh, plus queuing commands on them. '
                     . 'Start with get_monitoring_summary for an overview, list_devices for per-device status, '
-                    . 'and get_mesh for mesh topology and root health.',
+                    . 'and get_mesh for mesh topology and root health. To act on a device, call list_available_device_commands '
+                    . 'first to see what it supports, then queue_device_command and poll get_device_command for the result.',
             ],
         ]);
 

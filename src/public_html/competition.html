@@ -1096,6 +1096,7 @@
         var meshLinksVisible = true;
         var meshNodes = [];
         var meshLinks = [];
+        var meshRawNodes = [];
         var meshFetchInFlight = false;
         var hasViewAccess = false;
         var hasEditAccess = false;
@@ -1171,6 +1172,15 @@
           return "" + controlNumber;
         }
 
+        function escapeHtml(value) {
+          if (value === null || value === undefined) {
+            return "";
+          }
+          return String(value).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+          });
+        }
+
         function buildControlPopup(
           controlType,
           controlNumber,
@@ -1181,27 +1191,28 @@
           var typeLabel = controlType || "Control";
           var html =
             "<div><b>" +
-            typeLabel +
+            escapeHtml(typeLabel) +
             " " +
             controlNumber +
             ": " +
-            (controlName || "") +
+            escapeHtml(controlName) +
             "</b><br/>";
-          if (description) html += "Description: " + description + "<br/>";
+          if (description) html += "Description: " + escapeHtml(description) + "<br/>";
           html += "<br/>";
           if (devices && devices.length > 0) {
             $.each(devices, function () {
               html +=
                 '<b>WiRoc Device:</b> <a href="device.html?devicebt=' +
-                (this.deviceBTAddress || "") +
+                escapeHtml(this.deviceBTAddress) +
                 '">' +
-                this.deviceName +
+                escapeHtml(this.deviceName) +
                 "</a><br/>";
-              html += "BT Address: " + (this.deviceBTAddress || "") + "<br/>";
+              html += "BT Address: " + escapeHtml(this.deviceBTAddress) + "<br/>";
               html += "Battery: " + this.batteryLevel + "%";
               if (this.batteryIsLow == 1)
                 html += ' <span style="color:red">(LOW)</span>';
               html += "<br/>";
+              html += "Local IP: " + escapeHtml(this.localIPAddress) + "<br/>";
               html += meshInfoHtml(this.deviceBTAddress);
             });
           } else {
@@ -2839,6 +2850,7 @@
               meshFetchInFlight = false;
               meshNodes = (res && res.nodes) || [];
               meshLinks = (res && res.links) || [];
+              meshRawNodes = (res && res.rawNodes) || [];
               $("#btnToggleMeshLinks").toggle(meshLinks.length > 0);
               drawMeshLinksOrient();
               drawMeshLinksSatellite();
@@ -2891,12 +2903,70 @@
           if (node.txOk != null) html += "Tx OK: " + node.txOk + "<br/>";
           if (node.txBusy != null) html += "Tx Busy: " + node.txBusy + "<br/>";
           if (node.standby) html += "Standby: yes<br/>";
+          if (node.state != null) {
+            var directParent = node.directParentBTAddress
+              ? meshNodeByBTAddress(node.directParentBTAddress)
+              : null;
+            html +=
+              "<b>Direct MeshState</b><br/>State: " +
+              (node.state === 2
+                ? "joined"
+                : node.state === 1
+                  ? "joining"
+                  : node.state === 0
+                    ? "unassigned"
+                    : "no state") +
+              "<br/>Parent: " +
+              (directParent
+                ? escapeHtml(directParent.deviceName || directParent.deviceId)
+                : "-") +
+              "<br/>";
+          }
+          if (node.isRoot) html += meshRawSnapshotTableHtml();
+          return html;
+        }
+
+        function meshRawSnapshotTableHtml() {
+          if (!meshRawNodes || meshRawNodes.length === 0) return "";
+          var html =
+            '<br/><b>Raw snapshot</b> (' +
+            meshRawNodes.length +
+            ' allocated address(es))<br/>' +
+            '<table style="font-size:11px;border-collapse:collapse;">' +
+            "<tr><th style=\"text-align:left;padding-right:6px;\">addr</th><th style=\"text-align:left;padding-right:6px;\">deviceId</th><th style=\"text-align:left;padding-right:6px;\">parent</th><th style=\"text-align:left;padding-right:6px;\">age</th><th style=\"text-align:left;\">neighbours</th></tr>";
+          $.each(meshRawNodes, function () {
+            var neighbours = [];
+            if (this.neighbours && this.neighbours.length) {
+              $.each(this.neighbours, function () {
+                neighbours.push(this.addr + "@" + this.cost);
+              });
+            }
+            var age =
+              this.ageMs == null
+                ? "-"
+                : this.ageMs === 4294967295
+                  ? "never"
+                  : this.ageMs + "ms";
+            html +=
+              "<tr><td style=\"padding-right:6px;\">" +
+              escapeHtml(this.addr) +
+              '</td><td style="padding-right:6px;">' +
+              escapeHtml(this.deviceId) +
+              '</td><td style="padding-right:6px;">' +
+              escapeHtml(this.parent) +
+              '</td><td style="padding-right:6px;">' +
+              escapeHtml(age) +
+              "</td><td>" +
+              escapeHtml(neighbours.join(", ")) +
+              "</td></tr>";
+          });
+          html += "</table>";
           return html;
         }
 
         function meshLinkColor(cost) {
-          var colors = { 1: "#e67e22", 2: "#d35400", 3: "#a04000", 6: "#7b241c" };
-          return colors[cost] || "#e67e22";
+          var colors = { 1: "#7b241c", 2: "#a04000", 3: "#d35400", 6: "#e67e22" };
+          return colors[cost] || colors[1];
         }
 
         function meshLinkTooltip(link, a, b) {
@@ -2980,7 +3050,7 @@
             var joined = meshNodeIsJoined(a) && meshNodeIsJoined(b);
             var color = meshLinkColor(this.cost);
             var tree = meshTreeDirection(a, b);
-            var weight = Math.max(1, Math.round((tree ? 5 : 3) * lineScale));
+            var weight = Math.max(1, Math.round((tree ? 7 : 2) * lineScale));
 
             L.polyline([aLL, bLL], {
               color: color,
@@ -3050,7 +3120,7 @@
             var joined = meshNodeIsJoined(a) && meshNodeIsJoined(b);
             var color = meshLinkColor(this.cost);
             var tree = meshTreeDirection(a, b);
-            var weight = Math.max(1, Math.round((tree ? 4 : 2) * lineScale));
+            var weight = Math.max(1, Math.round((tree ? 6 : 1) * lineScale));
 
             L.polyline([aLL, bLL], {
               color: color,

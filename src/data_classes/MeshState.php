@@ -11,6 +11,8 @@ class MeshState
     public $id;
     /** @SWG\Property() @var string */
     public $BTAddress;
+    /** @SWG\Property() @var string */
+    public $deviceId;
     /** @SWG\Property() @var integer */
     public $snapshotTime;
     /** @SWG\Property() @var boolean */

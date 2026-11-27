@@ -497,6 +497,8 @@ class Helper
         $stmt = $this->db->query($sql);
         $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS allocVersion int";
         $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS deviceId varchar(12)";
+        $stmt = $this->db->query($sql);
 
         $columns3 = [
             "lastPollTime datetime",
@@ -676,6 +678,7 @@ class Helper
                 'isRoot' => $device->BTAddress === $snapshot->BTAddress,
                 'parentBTAddress' => $isDrawable($parentDevice) ? $parentDevice->BTAddress : null,
                 'directParentBTAddress' => $directParentBTAddress,
+                'directDeviceId' => $state ? $state->deviceId : null,
                 'hopCount' => $state && $state->hopCount !== null ? (int)$state->hopCount : $topologyHopCount,
                 'state' => $state ? (int)$state->state : null,
                 'pathCost' => $state && $state->pathCost !== null ? (int)$state->pathCost : null,

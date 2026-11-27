@@ -488,7 +488,7 @@ class McpMonitorTools
         $mesh = $h->QueryAll("SELECT * FROM MeshStates WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
         if ($mesh) {
             $m = $mesh[0];
-            $lines[] = 'Mesh state: addr=' . self::isoOrDash($m['addr']) . ' state=' . self::isoOrDash($m['state']) . ' parent=' . self::isoOrDash($m['parentAddr'])
+            $lines[] = 'Mesh state: deviceId=' . self::isoOrDash($m['deviceId']) . ' addr=' . self::isoOrDash($m['addr']) . ' state=' . self::isoOrDash($m['state']) . ' parent=' . self::isoOrDash($m['parentAddr'])
                 . ' hops=' . self::isoOrDash($m['hopCount']) . ' cost=' . self::isoOrDash($m['pathCost']) . ' neighbours=' . self::isoOrDash($m['neighbourCount'])
                 . ' txq=' . self::isoOrDash($m['transmitQueue']) . ' txOk=' . self::isoOrDash($m['txOk']) . ' txBusy=' . self::isoOrDash($m['txBusy'])
                 . ' alloc=' . self::isoOrDash($m['allocatedAddresses']) . ' epoch=' . self::isoOrDash($m['epoch']) . ' overhead=' . self::isoOrDash($m['overheadPercent']) . '%'

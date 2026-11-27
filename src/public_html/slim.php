@@ -1771,8 +1771,13 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
     $intField = function ($name) use ($objectArray) {
         return isset($objectArray[$name]) ? (int)$objectArray[$name] : null;
     };
+    $deviceId = isset($objectArray['deviceId']) ? strtoupper(trim((string)$objectArray['deviceId'])) : null;
+    if ($deviceId !== null && !preg_match('/^[0-9A-F]{12}$/', $deviceId)) {
+        $deviceId = null;
+    }
     $values = [
         'BTAddress' => $BTAddress,
+        'deviceId' => $deviceId,
         'snapshotTime' => isset($objectArray['snapshotTime']) ? (int)$objectArray['snapshotTime'] : time(),
         'isRoot' => filter_var($objectArray['isRoot'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0,
         'addr' => $intField('addr'),
@@ -1799,7 +1804,7 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
         $applied = false;
     } elseif ($existing) {
         $helper->RunSql(
-            "UPDATE {$msCls::$tableName} SET `snapshotTime` = :snapshotTime, `isRoot` = :isRoot, `addr` = :addr, `state` = :state,
+            "UPDATE {$msCls::$tableName} SET `deviceId` = :deviceId, `snapshotTime` = :snapshotTime, `isRoot` = :isRoot, `addr` = :addr, `state` = :state,
                 `parentAddr` = :parentAddr, `hopCount` = :hopCount, `pathCost` = :pathCost, `neighbourCount` = :neighbourCount,
                 `transmitQueue` = :transmitQueue, `txOk` = :txOk, `txBusy` = :txBusy, `allocatedAddresses` = :allocatedAddresses, `epoch` = :epoch,
                 `allocVersion` = :allocVersion,
@@ -1809,7 +1814,7 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
         );
     } else {
         $helper->RunSql(
-            "INSERT INTO {$msCls::$tableName} SET `BTAddress` = :BTAddress, `snapshotTime` = :snapshotTime, `isRoot` = :isRoot,
+            "INSERT INTO {$msCls::$tableName} SET `BTAddress` = :BTAddress, `deviceId` = :deviceId, `snapshotTime` = :snapshotTime, `isRoot` = :isRoot,
                 `addr` = :addr, `state` = :state, `parentAddr` = :parentAddr, `hopCount` = :hopCount, `pathCost` = :pathCost,
                 `neighbourCount` = :neighbourCount, `transmitQueue` = :transmitQueue, `txOk` = :txOk, `txBusy` = :txBusy, `allocatedAddresses` = :allocatedAddresses,
                 `epoch` = :epoch, `allocVersion` = :allocVersion,

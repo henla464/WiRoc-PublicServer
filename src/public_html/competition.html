@@ -2920,6 +2920,8 @@
               (directParent
                 ? escapeHtml(directParent.deviceName || directParent.deviceId)
                 : "-") +
+              "<br/>Device ID: " +
+              escapeHtml(node.directDeviceId || "-") +
               "<br/>";
           }
           if (node.isRoot) html += meshRawSnapshotTableHtml();

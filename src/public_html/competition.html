@@ -2927,7 +2927,7 @@
             : null;
           if (parent)
             html +=
-              "Parent: " + (parent.deviceName || parent.deviceId) + "<br/>";
+              "Parent: " + escapeHtml(parent.deviceName || parent.deviceId) + "<br/>";
           if (node.pathCost != null)
             html += "Path cost: " + node.pathCost + "<br/>";
           if (node.neighbourCount != null)

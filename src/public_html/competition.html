@@ -1097,6 +1097,9 @@
         var meshNodes = [];
         var meshLinks = [];
         var meshRawNodes = [];
+        var meshRawUpdateTime = null;
+        var meshPerDeviceRawTopology = {};
+        var meshConflicts = [];
         var meshFetchInFlight = false;
         var hasViewAccess = false;
         var hasEditAccess = false;
@@ -2684,6 +2687,8 @@
             satelliteMap.on("zoomend", drawGatewayLinesSatellite);
             satelliteMap.off("zoomend", drawMeshLinksSatellite);
             satelliteMap.on("zoomend", drawMeshLinksSatellite);
+            satelliteMap.off("popupopen", adjustingSatellite);
+            satelliteMap.on("popupopen", adjustingSatellite);
             placingSatellite = false;
           });
         }
@@ -2851,6 +2856,9 @@
               meshNodes = (res && res.nodes) || [];
               meshLinks = (res && res.links) || [];
               meshRawNodes = (res && res.rawNodes) || [];
+              meshRawUpdateTime = (res && res.rawUpdateTime) || null;
+              meshPerDeviceRawTopology = (res && res.perDeviceRawTopology) || {};
+              meshConflicts = (res && res.conflicts) || [];
               $("#btnToggleMeshLinks").toggle(meshLinks.length > 0);
               drawMeshLinksOrient();
               drawMeshLinksSatellite();
@@ -2863,6 +2871,22 @@
         function meshNodeByBTAddress(btAddress) {
           for (var i = 0; i < meshNodes.length; i++) {
             if (meshNodes[i].BTAddress === btAddress) return meshNodes[i];
+          }
+          return null;
+        }
+
+        function meshConflictForBTAddress(btAddress) {
+          if (!btAddress) return null;
+          for (var i = 0; i < meshConflicts.length; i++) {
+            var c = meshConflicts[i];
+            var others = [];
+            var inConflict = false;
+            for (var j = 0; j < c.devices.length; j++) {
+              var d = c.devices[j];
+              if (d.BTAddress === btAddress) inConflict = true;
+              else others.push(d.deviceName || d.deviceId);
+            }
+            if (inConflict) return { addr: c.addr, others: others };
           }
           return null;
         }
@@ -2889,6 +2913,14 @@
                   ? "unassigned"
                   : "no state") +
             "<br/>";
+          var conflict = meshConflictForBTAddress(btAddress);
+          if (conflict)
+            html +=
+              '<span style="color:red;">⚠ Address ' +
+              escapeHtml(conflict.addr) +
+              " conflict with " +
+              escapeHtml(conflict.others.join(", ")) +
+              "</span><br/>";
           if (node.hopCount != null) html += "Hops: " + node.hopCount + "<br/>";
           var parent = node.parentBTAddress
             ? meshNodeByBTAddress(node.parentBTAddress)
@@ -2898,11 +2930,27 @@
               "Parent: " + (parent.deviceName || parent.deviceId) + "<br/>";
           if (node.pathCost != null)
             html += "Path cost: " + node.pathCost + "<br/>";
+          if (node.neighbourCount != null)
+            html += "Neighbours: " + node.neighbourCount + "<br/>";
           if (node.transmitQueue != null)
             html += "Tx queue: " + node.transmitQueue + "<br/>";
           if (node.txOk != null) html += "Tx OK: " + node.txOk + "<br/>";
           if (node.txBusy != null) html += "Tx Busy: " + node.txBusy + "<br/>";
+          if (node.txHost != null || node.rxDownlink != null)
+            html +=
+              "Tx host: " + (node.txHost != null ? node.txHost : "-") +
+              " / Rx downlink: " + (node.rxDownlink != null ? node.rxDownlink : "-") +
+              "<br/>";
           if (node.standby) html += "Standby: yes<br/>";
+          if (node.allocatedAddresses != null)
+            html += "Allocated: " + node.allocatedAddresses + "<br/>";
+          if (node.epoch != null) html += "Epoch: " + node.epoch + "<br/>";
+          if (node.allocVersion != null)
+            html += "Alloc version: " + node.allocVersion + "<br/>";
+          if (node.overheadPercent != null)
+            html += "Overhead: " + node.overheadPercent + "%<br/>";
+          if (node.ackTimeoutMs != null)
+            html += "Ack timeout: " + node.ackTimeoutMs + "ms<br/>";
           if (node.state != null) {
             var directParent = node.directParentBTAddress
               ? meshNodeByBTAddress(node.directParentBTAddress)
@@ -2922,25 +2970,103 @@
                 : "-") +
               "<br/>Device ID: " +
               escapeHtml(node.directDeviceId || "-") +
+              "<br/>Updated: " +
+              escapeHtml(node.directUpdateTime || "-") +
               "<br/>";
           }
-          if (node.isRoot) html += meshRawSnapshotTableHtml();
+          if (node.unknownType) {
+            html +=
+              "<b>Last unknown source</b><br/>Type: " +
+              (node.unknownType === 1
+                ? "JOIN_REQ"
+                : node.unknownType === 8
+                  ? "ADDR_CLAIM"
+                  : node.unknownType) +
+              "<br/>Device ID: " +
+              escapeHtml(node.unknownDeviceId || "-") +
+              "<br/>Last hop: " +
+              (node.unknownLastHop != null ? node.unknownLastHop : "-") +
+              "<br/>Src: " +
+              (node.unknownSrc != null ? node.unknownSrc : "-") +
+              " / Plen: " +
+              (node.unknownPlen != null ? node.unknownPlen : "-") +
+              "<br/>RSSI: " +
+              (node.unknownRssi != null ? node.unknownRssi + " dBm" : "-") +
+              " / SNR: " +
+              (node.unknownSnr != null ? node.unknownSnr + " dB" : "-") +
+              "<br/>Age: " +
+              (node.unknownAgeMs != null ? node.unknownAgeMs + " ms" : "-") +
+              "<br/>";
+          }
+          if (node.isRoot) {
+            html += meshTopologyTableHtml(
+              "Raw snapshot",
+              meshRawNodes,
+              meshRawUpdateTime,
+            );
+          } else {
+            var own = meshPerDeviceRawTopology[node.BTAddress];
+            if (own && own.nodes && own.nodes.length) {
+              html += meshTopologyTableHtml(
+                "Own topology view",
+                own.nodes,
+                own.updateTime,
+              );
+            }
+          }
           return html;
         }
 
-        function meshRawSnapshotTableHtml() {
-          if (!meshRawNodes || meshRawNodes.length === 0) return "";
+        function meshNodeByDeviceId(deviceId) {
+          if (!deviceId) return null;
+          for (var i = 0; i < meshNodes.length; i++) {
+            if (meshNodes[i].deviceId === deviceId) return meshNodes[i];
+          }
+          return null;
+        }
+
+        function meshDeviceIdByAddrIn(nodesArr, addr) {
+          for (var i = 0; i < nodesArr.length; i++) {
+            if (nodesArr[i].addr === addr) return nodesArr[i].deviceId;
+          }
+          return null;
+        }
+
+        // A non-root node's own topology view often can't resolve a descendant's real deviceId and
+        // reports an all-zero placeholder instead - that's "unknown", not corrupted/ghost, so it shouldn't
+        // get flagged red the way a genuinely unresolvable (garbled) deviceId does.
+        function meshIsUnknownDeviceId(id) {
+          return !id || /^0+$/.test(id);
+        }
+
+        // label/nodesArr/updateTimeStr are generic so this renders both root's full raw snapshot and a
+        // single non-root node's own (partial) submission - same row shape either way. Parent lookup
+        // checks nodesArr first, falling back to root's fuller view (meshRawNodes) just for a friendlier
+        // name label - this is display-only, never used to build/merge links.
+        function meshTopologyTableHtml(label, nodesArr, updateTimeStr) {
+          if (!nodesArr || nodesArr.length === 0) return "";
           var html =
-            '<br/><b>Raw snapshot</b> (' +
-            meshRawNodes.length +
-            ' allocated address(es))<br/>' +
-            '<table style="font-size:11px;border-collapse:collapse;">' +
+            "<br/><b>" +
+            escapeHtml(label) +
+            "</b> (" +
+            nodesArr.length +
+            " address(es), last updated: " +
+            escapeHtml(updateTimeStr || "-") +
+            ")<br/>" +
+            '<table style="font-size:11px;border-collapse:collapse;white-space:nowrap;">' +
             "<tr><th style=\"text-align:left;padding-right:6px;\">addr</th><th style=\"text-align:left;padding-right:6px;\">deviceId</th><th style=\"text-align:left;padding-right:6px;\">parent</th><th style=\"text-align:left;padding-right:6px;\">age</th><th style=\"text-align:left;\">neighbours</th></tr>";
-          $.each(meshRawNodes, function () {
+          $.each(nodesArr, function () {
             var neighbours = [];
             if (this.neighbours && this.neighbours.length) {
               $.each(this.neighbours, function () {
-                neighbours.push(this.addr + "@" + this.cost);
+                var nDeviceId =
+                  meshDeviceIdByAddrIn(nodesArr, this.addr) ||
+                  meshDeviceIdByAddrIn(meshRawNodes, this.addr);
+                var nNode = meshNodeByDeviceId(nDeviceId);
+                var name = nNode ? nNode.deviceName || nNode.deviceId : "?";
+                neighbours.push(
+                  this.addr + " (" + name + ", cost: " + this.cost + ")",
+                );
               });
             }
             var age =
@@ -2949,13 +3075,45 @@
                 : this.ageMs === 4294967295
                   ? "never"
                   : this.ageMs + "ms";
-            html +=
-              "<tr><td style=\"padding-right:6px;\">" +
+
+            var ownNode = meshNodeByDeviceId(this.deviceId);
+            var ownUnknown = meshIsUnknownDeviceId(this.deviceId);
+            var rowStyle = ownNode || ownUnknown ? "" : ' style="color:red;"';
+            var addrText =
               escapeHtml(this.addr) +
+              (ownNode
+                ? " (" + escapeHtml(ownNode.deviceName || ownNode.deviceId) + ")"
+                : "");
+
+            var parentCell;
+            if (!this.parent) {
+              parentCell = escapeHtml(this.parent);
+            } else {
+              var parentDeviceId =
+                meshDeviceIdByAddrIn(nodesArr, this.parent) ||
+                meshDeviceIdByAddrIn(meshRawNodes, this.parent);
+              var parentNode = meshNodeByDeviceId(parentDeviceId);
+              parentCell = parentNode || meshIsUnknownDeviceId(parentDeviceId)
+                ? escapeHtml(this.parent) +
+                  (parentNode
+                    ? " (" +
+                      escapeHtml(parentNode.deviceName || parentNode.deviceId) +
+                      ")"
+                    : "")
+                : '<span style="color:red;">' +
+                  escapeHtml(this.parent) +
+                  "</span>";
+            }
+
+            html +=
+              "<tr" +
+              rowStyle +
+              '><td style="padding-right:6px;">' +
+              addrText +
               '</td><td style="padding-right:6px;">' +
               escapeHtml(this.deviceId) +
               '</td><td style="padding-right:6px;">' +
-              escapeHtml(this.parent) +
+              parentCell +
               '</td><td style="padding-right:6px;">' +
               escapeHtml(age) +
               "</td><td>" +
@@ -2973,14 +3131,42 @@
 
         function meshLinkTooltip(link, a, b) {
           var el = document.createElement("div");
-          var cost = document.createElement("div");
-          cost.textContent = "Cost: " + (link.cost == null ? "?" : link.cost);
-          var ends = document.createElement("div");
-          ends.textContent =
-            (a.deviceName || a.deviceId) + " ↔ " + (b.deviceName || b.deviceId);
-          el.appendChild(cost);
-          el.appendChild(ends);
+          var aname = a.deviceName || a.deviceId;
+          var bname = b.deviceName || b.deviceId;
+          var costFrom = document.createElement("div");
+          costFrom.textContent =
+            aname + " → " + bname + ": " + (link.costFrom == null ? "?" : link.costFrom);
+          var costTo = document.createElement("div");
+          costTo.textContent =
+            bname + " → " + aname + ": " + (link.costTo == null ? "?" : link.costTo);
+          el.appendChild(costFrom);
+          el.appendChild(costTo);
           return el;
+        }
+
+        // Cost pill at a precomputed position (interpolation differs between CRS.Simple and latlng,
+        // so callers pass the ll). Returns the marker so callers can bind tooltips.
+        function meshCostLabel(group, ll, cost, color, fontSize, joined) {
+          var marker = L.marker(ll, {
+            icon: L.divIcon({
+              className: "mesh-cost-label",
+              html:
+                '<div style="display:inline-block;transform:translate(-50%,-50%);background:' +
+                color +
+                ";color:#fff;border-radius:3px;padding:1px 4px;font-size:" +
+                fontSize +
+                "px;font-weight:bold;white-space:nowrap;opacity:" +
+                (joined ? 1 : 0.45) +
+                ';">' +
+                (cost == null ? "X" : cost) +
+                "</div>",
+              iconSize: [0, 0],
+              iconAnchor: [0, 0],
+            }),
+            interactive: true,
+          });
+          marker.addTo(group);
+          return marker;
         }
 
         // Converge-cast: chevron on the tree edge pointing child -> parent
@@ -2995,8 +3181,10 @@
           var ux = dx / dist;
           var uy = dy / dist;
           var size = Math.max(8, weight * 1.6);
-          var cx = cpChild.x + dx * 0.8;
-          var cy = cpChild.y + dy * 0.8;
+          // 0.87 toward parent - the cost-label markers sit at 0.28/0.72 along the edge and, being
+          // markerPane, always paint over an overlayPane arrow placed at either spot.
+          var cx = cpChild.x + dx * 0.87;
+          var cy = cpChild.y + dy * 0.87;
           var tip = L.point(cx + ux * size, cy + uy * size);
           var back = L.point(cx - ux * size, cy - uy * size);
           var wingX = -uy * size * 0.8;
@@ -3032,6 +3220,70 @@
           return node.state == null || node.state === 2;
         }
 
+        // Hops to root by following parentBTAddress chain; null if it doesn't terminate at root
+        // (broken/missing parent, or a cycle).
+        function meshHopsToRootViaParent(node) {
+          var seen = {};
+          var cur = node;
+          var hops = 0;
+          while (cur && !cur.isRoot) {
+            if (seen[cur.BTAddress]) return null;
+            seen[cur.BTAddress] = true;
+            if (!cur.parentBTAddress) return null;
+            cur = meshNodeByBTAddress(cur.parentBTAddress);
+            hops++;
+          }
+          return cur && cur.isRoot ? hops : null;
+        }
+
+        // Fallback hop count via shortest path over all mesh links (undirected), for nodes whose
+        // parent chain doesn't reach root.
+        function meshHopsToRootViaLinks() {
+          var map = {};
+          var adj = {};
+          $.each(meshLinks, function () {
+            (adj[this.fromBTAddress] = adj[this.fromBTAddress] || []).push(this.toBTAddress);
+            (adj[this.toBTAddress] = adj[this.toBTAddress] || []).push(this.fromBTAddress);
+          });
+          var queue = [];
+          $.each(meshNodes, function () {
+            if (this.isRoot) {
+              map[this.BTAddress] = 0;
+              queue.push(this.BTAddress);
+            }
+          });
+          while (queue.length) {
+            var cur = queue.shift();
+            var neighbours = adj[cur] || [];
+            for (var i = 0; i < neighbours.length; i++) {
+              if (map[neighbours[i]] === undefined) {
+                map[neighbours[i]] = map[cur] + 1;
+                queue.push(neighbours[i]);
+              }
+            }
+          }
+          return map;
+        }
+
+        function meshHopsToRoot(node, linkHops) {
+          var viaParent = meshHopsToRootViaParent(node);
+          if (viaParent != null) return viaParent;
+          return linkHops[node.BTAddress] != null ? linkHops[node.BTAddress] : null;
+        }
+
+        // Line colour: cost reported by whichever end is more hops from root (falling back to
+        // link-shortest-path hops when the parent chain doesn't reach root); tie -> cheaper cost.
+        function meshLineCost(a, b, link, linkHops) {
+          var hopsA = meshHopsToRoot(a, linkHops);
+          var hopsB = meshHopsToRoot(b, linkHops);
+          if (hopsA == null || hopsB == null) return link.cost;
+          if (hopsA > hopsB) return link.costFrom != null ? link.costFrom : link.cost;
+          if (hopsB > hopsA) return link.costTo != null ? link.costTo : link.cost;
+          if (link.costFrom == null) return link.costTo;
+          if (link.costTo == null) return link.costFrom;
+          return Math.min(link.costFrom, link.costTo);
+        }
+
         function drawMeshLinksOrient() {
           if (!orienteeringMap) return;
           if (meshLinksGroup) {
@@ -3042,6 +3294,8 @@
           if (!meshLinksVisible || meshLinks.length === 0) return;
 
           var lineScale = Math.pow(2, orienteeringMap.getZoom() / 2);
+          var fontScale = Math.pow(2, (orienteeringMap.getZoom() * 3) / 4);
+          var linkHops = meshHopsToRootViaLinks();
           $.each(meshLinks, function () {
             var a = meshNodeByBTAddress(this.fromBTAddress);
             var b = meshNodeByBTAddress(this.toBTAddress);
@@ -3050,7 +3304,7 @@
             var aLL = [a.mapX, a.mapY];
             var bLL = [b.mapX, b.mapY];
             var joined = meshNodeIsJoined(a) && meshNodeIsJoined(b);
-            var color = meshLinkColor(this.cost);
+            var color = meshLinkColor(meshLineCost(a, b, this, linkHops));
             var tree = meshTreeDirection(a, b);
             var weight = Math.max(1, Math.round((tree ? 7 : 2) * lineScale));
 
@@ -3061,26 +3315,28 @@
               interactive: false,
             }).addTo(meshLinksGroup);
 
-            var midLL = [(a.mapX + b.mapX) / 2, (a.mapY + b.mapY) / 2];
-            var midMarker = L.marker(midLL, {
-              icon: L.divIcon({
-                className: "mesh-cost-label",
-                html:
-                  '<div style="display:inline-block;transform:translate(-50%,-50%);background:' +
-                  color +
-                  ";color:#fff;border-radius:3px;padding:1px 4px;font-size:" +
-                  Math.max(12, Math.round(16 * lineScale)) +
-                  "px;font-weight:bold;white-space:nowrap;opacity:" +
-                  (joined ? 1 : 0.45) +
-                  ';">' +
-                  (this.cost == null ? "?" : this.cost) +
-                  "</div>",
-                iconSize: [0, 0],
-                iconAnchor: [0, 0],
-              }),
-              interactive: true,
-            }).addTo(meshLinksGroup);
-            midMarker.bindTooltip(meshLinkTooltip(this, a, b), {
+            var fontSize = Math.max(12, Math.round(16 * fontScale));
+            var markerA = meshCostLabel(
+              meshLinksGroup,
+              [a.mapX + (b.mapX - a.mapX) * 0.28, a.mapY + (b.mapY - a.mapY) * 0.28],
+              this.costFrom,
+              meshLinkColor(this.costFrom),
+              fontSize,
+              joined,
+            );
+            var markerB = meshCostLabel(
+              meshLinksGroup,
+              [a.mapX + (b.mapX - a.mapX) * 0.72, a.mapY + (b.mapY - a.mapY) * 0.72],
+              this.costTo,
+              meshLinkColor(this.costTo),
+              fontSize,
+              joined,
+            );
+            markerA.bindTooltip(meshLinkTooltip(this, a, b), {
+              direction: "top",
+              offset: [0, -4],
+            });
+            markerB.bindTooltip(meshLinkTooltip(this, a, b), {
               direction: "top",
               offset: [0, -4],
             });
@@ -3112,6 +3368,11 @@
             2,
             Math.max(0, satelliteMap.getZoom() - 12) / 2,
           );
+          var fontScale = Math.pow(
+            2,
+            (Math.max(0, satelliteMap.getZoom() - 12) * 3) / 4,
+          );
+          var linkHops = meshHopsToRootViaLinks();
           $.each(meshLinks, function () {
             var a = meshNodeByBTAddress(this.fromBTAddress);
             var b = meshNodeByBTAddress(this.toBTAddress);
@@ -3120,7 +3381,7 @@
             var bLL = pixelToLatLng(b.mapY, b.mapX);
             if (!aLL || !bLL) return;
             var joined = meshNodeIsJoined(a) && meshNodeIsJoined(b);
-            var color = meshLinkColor(this.cost);
+            var color = meshLinkColor(meshLineCost(a, b, this, linkHops));
             var tree = meshTreeDirection(a, b);
             var weight = Math.max(1, Math.round((tree ? 6 : 1) * lineScale));
 
@@ -3131,29 +3392,34 @@
               interactive: false,
             }).addTo(satelliteMeshLinksGroup);
 
-            var midLL = L.latLng(
-              (aLL.lat + bLL.lat) / 2,
-              (aLL.lng + bLL.lng) / 2,
+            var fontSize = Math.max(12, Math.round(14 * fontScale));
+            var markerA = meshCostLabel(
+              satelliteMeshLinksGroup,
+              L.latLng(
+                aLL.lat + (bLL.lat - aLL.lat) * 0.28,
+                aLL.lng + (bLL.lng - aLL.lng) * 0.28,
+              ),
+              this.costFrom,
+              meshLinkColor(this.costFrom),
+              fontSize,
+              joined,
             );
-            var midMarker = L.marker(midLL, {
-              icon: L.divIcon({
-                className: "mesh-cost-label",
-                html:
-                  '<div style="display:inline-block;transform:translate(-50%,-50%);background:' +
-                  color +
-                  ";color:#fff;border-radius:3px;padding:1px 4px;font-size:" +
-                  Math.max(12, Math.round(14 * lineScale)) +
-                  "px;font-weight:bold;white-space:nowrap;opacity:" +
-                  (joined ? 1 : 0.45) +
-                  ';">' +
-                  (this.cost == null ? "?" : this.cost) +
-                  "</div>",
-                iconSize: [0, 0],
-                iconAnchor: [0, 0],
-              }),
-              interactive: true,
-            }).addTo(satelliteMeshLinksGroup);
-            midMarker.bindTooltip(meshLinkTooltip(this, a, b), {
+            var markerB = meshCostLabel(
+              satelliteMeshLinksGroup,
+              L.latLng(
+                aLL.lat + (bLL.lat - aLL.lat) * 0.72,
+                aLL.lng + (bLL.lng - aLL.lng) * 0.72,
+              ),
+              this.costTo,
+              meshLinkColor(this.costTo),
+              fontSize,
+              joined,
+            );
+            markerA.bindTooltip(meshLinkTooltip(this, a, b), {
+              direction: "top",
+              offset: [0, -4],
+            });
+            markerB.bindTooltip(meshLinkTooltip(this, a, b), {
               direction: "top",
               offset: [0, -4],
             });
@@ -3256,11 +3522,11 @@
           if (activeMapType === "satellite") zoom -= 16;
           var halfScale = Math.pow(2, Math.max(0, zoom) / 2);
           var fontSize = Math.round(14 * halfScale) + "px";
-          var w = Math.round(280 * halfScale) + "px";
+          var w = Math.round(700 * halfScale) + "px";
           $(".device-info-card-popup").css("font-size", fontSize);
           $(".device-info-card-popup .leaflet-popup-content-wrapper").css({
-            width: w,
-            maxWidth: "none",
+            width: "auto",
+            maxWidth: w,
           });
           $(".device-info-card-popup .leaflet-popup-content").css({
             width: "auto",
@@ -4971,6 +5237,7 @@
                 return;
               }
             });
+            mapInstance.on("popupopen", adjustPopupSizes);
             // Popups stay centered on markers by default — no repositioning needed.
 
             renderScaleBar();

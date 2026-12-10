@@ -74,7 +74,8 @@ class AuthorizationMap {
 	    'postDeviceAvailableCommands',
 	    'getDevicePendingCommands',
 	    'postDeviceCommandResult',
-	    'getDeviceCommands');
+	    'getDeviceCommands',
+	    'getDeviceDebugRelayEligibility');
 
             //'postCreateTables', 'postReleaseStatus', 
             //'deleteReleaseStatus', 'postWiRocPython2Release', 

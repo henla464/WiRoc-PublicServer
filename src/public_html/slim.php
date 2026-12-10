@@ -1597,6 +1597,13 @@ $app->get('/api/v1/DeviceCommands', function (Request $request, Response $respon
     return $response;
 })->setName("getDeviceCommands");
 
+// ponytail: temporary diagnostic for the relay-eligibility bug, see Helper::DebugRelayEligibility. Remove once root-caused.
+$app->get('/api/v1/Devices/{BTAddress}/DebugRelayEligibility', function (Request $request, Response $response) {
+    $BTAddress = $request->getAttribute('BTAddress');
+    $response->getBody()->write(json_encode($this->get('helper')->DebugRelayEligibility($BTAddress)));
+    return $response;
+})->setName("getDeviceDebugRelayEligibility");
+
 
 /**
  * @SWG\Post(
@@ -1775,6 +1782,10 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
     if ($deviceId !== null && !preg_match('/^[0-9A-F]{12}$/', $deviceId)) {
         $deviceId = null;
     }
+    $unknownDeviceId = isset($objectArray['unknownDeviceId']) ? strtoupper(trim((string)$objectArray['unknownDeviceId'])) : null;
+    if ($unknownDeviceId !== null && !preg_match('/^[0-9A-F]{12}$/', $unknownDeviceId)) {
+        $unknownDeviceId = null;
+    }
     $values = [
         'BTAddress' => $BTAddress,
         'deviceId' => $deviceId,
@@ -1795,6 +1806,16 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
         'overheadPercent' => isset($objectArray['overheadPercent']) ? (float)$objectArray['overheadPercent'] : null,
         'ackTimeoutMs' => $intField('ackTimeoutMs'),
         'standby' => filter_var($objectArray['standby'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0,
+        'unknownType' => $intField('unknownType'),
+        'unknownDeviceId' => $unknownDeviceId,
+        'unknownLastHop' => $intField('unknownLastHop'),
+        'unknownRssi' => $intField('unknownRssi'),
+        'unknownSnr' => $intField('unknownSnr'),
+        'unknownAgeMs' => $intField('unknownAgeMs'),
+        'txHost' => $intField('txHost'),
+        'rxDownlink' => $intField('rxDownlink'),
+        'unknownSrc' => $intField('unknownSrc'),
+        'unknownPlen' => $intField('unknownPlen'),
     ];
 
     $msCls = MeshState::class;
@@ -1808,7 +1829,10 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
                 `parentAddr` = :parentAddr, `hopCount` = :hopCount, `pathCost` = :pathCost, `neighbourCount` = :neighbourCount,
                 `transmitQueue` = :transmitQueue, `txOk` = :txOk, `txBusy` = :txBusy, `allocatedAddresses` = :allocatedAddresses, `epoch` = :epoch,
                 `allocVersion` = :allocVersion,
-                `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby, `updateTime` = NOW()
+                `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby,
+                `unknownType` = :unknownType, `unknownDeviceId` = :unknownDeviceId, `unknownLastHop` = :unknownLastHop,
+                `unknownRssi` = :unknownRssi, `unknownSnr` = :unknownSnr, `unknownAgeMs` = :unknownAgeMs,
+                `txHost` = :txHost, `rxDownlink` = :rxDownlink, `unknownSrc` = :unknownSrc, `unknownPlen` = :unknownPlen, `updateTime` = NOW()
                 WHERE BTAddress = :BTAddress",
             $values
         );
@@ -1819,6 +1843,9 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
                 `neighbourCount` = :neighbourCount, `transmitQueue` = :transmitQueue, `txOk` = :txOk, `txBusy` = :txBusy, `allocatedAddresses` = :allocatedAddresses,
                 `epoch` = :epoch, `allocVersion` = :allocVersion,
                 `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby,
+                `unknownType` = :unknownType, `unknownDeviceId` = :unknownDeviceId, `unknownLastHop` = :unknownLastHop,
+                `unknownRssi` = :unknownRssi, `unknownSnr` = :unknownSnr, `unknownAgeMs` = :unknownAgeMs,
+                `txHost` = :txHost, `rxDownlink` = :rxDownlink, `unknownSrc` = :unknownSrc, `unknownPlen` = :unknownPlen,
                 `updateTime` = NOW(), `createdTime` = NOW()",
             $values
         );
@@ -1830,6 +1857,44 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
     $response->getBody()->write(json_encode($res));
     return $response;
 })->setName("postDeviceMeshState");
+
+
+/**
+ * @SWG\Get(
+ *     path="/api/v1/Devices/{BTAddress}/MeshState",
+ *     description="Returns the latest stored LoRa mesh state row for one node, including the ghost-source diagnostic fields.",
+ *     operationId="getDeviceMeshState",
+ *     produces={"application/json"},
+ *     @SWG\Parameter(description="BT Address of the reporting node", in="path", name="BTAddress", required=true, type="string"),
+ *     @SWG\Response(response=200, description="Mesh state"),
+ *     @SWG\Response(response=404, description="No mesh state stored for this device"),
+ *     security={ {} }
+ * )
+ */
+$app->get('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, Response $response) {
+    $BTAddress = $request->getAttribute('BTAddress');
+    $helper = $this->get('helper');
+
+    if (!preg_match('/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/', $BTAddress)) {
+        $res = new CommandResponse();
+        $res->code = 3;
+        $res->message = "Invalid BTAddress format. Expected format: 00:00:00:00:00:00";
+        $response->getBody()->write(json_encode($res));
+        return $response->withStatus(400);
+    }
+
+    $err = $helper->requireDeviceAccess($response, $BTAddress);
+    if ($err) return $err;
+
+    $msCls = MeshState::class;
+    $state = $helper->GetBySql($msCls, "SELECT * FROM {$msCls::$tableName} WHERE BTAddress = :BTAddress", ['BTAddress' => $BTAddress]);
+    if (!$state) {
+        return $response->withStatus(404);
+    }
+
+    $response->getBody()->write(json_encode($state));
+    return $response;
+})->setName("getDeviceMeshState");
 
 
 /**
@@ -4105,8 +4170,9 @@ $app->get('/api/v1/Competitions/{competitionId}/MeshTopology', function (Request
     if ($err) return $err;
 
     $topology = $helper->BuildCompetitionMeshTopology($competitionId);
-    $rawSnapshot = $helper->GetRawMeshSnapshot($competitionId);
-    $topology['rawNodes'] = $rawSnapshot ? $rawSnapshot['nodes'] : [];
+    if (!isset($topology['rawNodes'])) $topology['rawNodes'] = [];
+    if (!isset($topology['rawUpdateTime'])) $topology['rawUpdateTime'] = null;
+    $topology['perDeviceRawTopology'] = $helper->GetAllRawMeshSnapshotsForCompetition($competitionId);
     $response->getBody()->write(json_encode($topology));
     return $response;
 })->setName("getCompetitionMeshTopology");

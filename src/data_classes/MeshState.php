@@ -47,6 +47,26 @@ class MeshState
     public $ackTimeoutMs;
     /** @SWG\Property() @var boolean */
     public $standby;
+    /** @SWG\Property() @var integer */
+    public $unknownType;
+    /** @SWG\Property() @var string */
+    public $unknownDeviceId;
+    /** @SWG\Property() @var integer */
+    public $unknownLastHop;
+    /** @SWG\Property() @var integer */
+    public $unknownRssi;
+    /** @SWG\Property() @var integer */
+    public $unknownSnr;
+    /** @SWG\Property() @var integer */
+    public $unknownAgeMs;
+    /** @SWG\Property() @var integer */
+    public $txHost;
+    /** @SWG\Property() @var integer */
+    public $rxDownlink;
+    /** @SWG\Property() @var integer */
+    public $unknownSrc;
+    /** @SWG\Property() @var integer */
+    public $unknownPlen;
     public $updateTime;
     public $createdTime;
 }

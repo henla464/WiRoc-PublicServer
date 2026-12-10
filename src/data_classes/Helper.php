@@ -499,6 +499,26 @@ class Helper
         $stmt = $this->db->query($sql);
         $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS deviceId varchar(12)";
         $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownType int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownDeviceId varchar(12)";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownLastHop int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownRssi int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownSnr int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownAgeMs bigint";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS txHost int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS rxDownlink int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownSrc int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownPlen int";
+        $stmt = $this->db->query($sql);
 
         $columns3 = [
             "lastPollTime datetime",
@@ -594,6 +614,30 @@ class Helper
         ];
     }
 
+    /**
+     * Every device's own latest topology submission (root or not), keyed by BTAddress - for showing a
+     * node's own partial/local view in its own popup only. Deliberately NOT used to build links/nodes
+     * for the map (that stays root-only, see BuildCompetitionMeshTopology) - a non-root submission can be
+     * a smaller, staler subset (its own row plus whatever its relays carried), not the authoritative tree.
+     */
+    public function GetAllRawMeshSnapshotsForCompetition($competitionId) {
+        $mtCls = MeshTopology::class;
+        $sql = "SELECT m.* FROM {$mtCls::$tableName} m JOIN Devices d ON d.BTAddress = m.BTAddress
+            WHERE d.competitionId = :competitionId
+              AND m.updateTime > DATE_ADD(SYSDATE(), INTERVAL -10 MINUTE)";
+        $rows = $this->GetAllBySql($mtCls, $sql, ['competitionId' => $competitionId]);
+        $result = [];
+        foreach ($rows as $row) {
+            $nodes = json_decode($row->nodes, true);
+            $result[$row->BTAddress] = [
+                'updateTime' => $row->updateTime,
+                'isRoot' => (bool)$row->isRoot,
+                'nodes' => is_array($nodes) ? $nodes : [],
+            ];
+        }
+        return $result;
+    }
+
     public function BuildCompetitionMeshTopology($competitionId) {
         $deviceSql = "SELECT Devices.BTAddress, Devices.name, Devices.controlId,
             UPPER(REPLACE(Devices.BTAddress, ':', '')) AS deviceId,
@@ -605,8 +649,10 @@ class Helper
         $devices = $this->GetAllBySql(MeshTopologyNode::class, $deviceSql, ['competitionId' => $competitionId]);
 
         $deviceByDeviceId = [];
+        $deviceByBTAddress = [];
         foreach ($devices as $device) {
             $deviceByDeviceId[strtoupper($device->deviceId)] = $device;
+            $deviceByBTAddress[$device->BTAddress] = $device;
         }
 
         $stateSql = "SELECT ms.* FROM MeshStates ms JOIN Devices d ON d.BTAddress = ms.BTAddress
@@ -626,25 +672,30 @@ class Helper
         ORDER BY m.snapshotTime DESC LIMIT 1";
         $snapshot = $this->GetBySql($mtCls, $snapshotSql, ['competitionId' => $competitionId]);
 
-        $res = ['updatedTime' => null, 'health' => null, 'nodes' => [], 'links' => []];
-        if (!$snapshot) {
-            return $res;
-        }
-
-        $snapshotNodes = json_decode($snapshot->nodes, true);
-        if (!is_array($snapshotNodes)) $snapshotNodes = [];
-
-        $addrToDeviceId = [];
-        foreach ($snapshotNodes as $node) {
-            $addrToDeviceId[(int)$node['addr']] = strtoupper($node['deviceId']);
-        }
-
         $isDrawable = function ($device) {
             return $device !== null && $device->mapX !== null && $device->mapY !== null;
         };
 
+        $res = ['updatedTime' => null, 'health' => null, 'nodes' => [], 'links' => []];
+        $snapshotNodes = [];
+        $addrToDeviceId = [];
+        if ($snapshot) {
+            $snapshotNodes = json_decode($snapshot->nodes, true);
+            if (!is_array($snapshotNodes)) $snapshotNodes = [];
+            foreach ($snapshotNodes as $node) {
+                $addrToDeviceId[(int)$node['addr']] = strtoupper($node['deviceId']);
+            }
+            $res['updatedTime'] = (int)$snapshot->snapshotTime;
+            // Same snapshot row the rest of this method uses - handing it back avoids a second,
+            // separately-timed "latest root snapshot" query (GetRawMeshSnapshot) racing a new upload
+            // and showing costs that don't match the links built below.
+            $res['rawNodes'] = $snapshotNodes;
+            $res['rawUpdateTime'] = $snapshot->updateTime;
+        }
+
         $nodes = [];
         $drawableDeviceIds = [];
+        $representedBTAddress = [];
         foreach ($snapshotNodes as $node) {
             $deviceId = strtoupper($node['deviceId']);
             $device = $deviceByDeviceId[$deviceId] ?? null;
@@ -679,6 +730,7 @@ class Helper
                 'parentBTAddress' => $isDrawable($parentDevice) ? $parentDevice->BTAddress : null,
                 'directParentBTAddress' => $directParentBTAddress,
                 'directDeviceId' => $state ? $state->deviceId : null,
+                'directUpdateTime' => $state ? $state->updateTime : null,
                 'hopCount' => $state && $state->hopCount !== null ? (int)$state->hopCount : $topologyHopCount,
                 'state' => $state ? (int)$state->state : null,
                 'pathCost' => $state && $state->pathCost !== null ? (int)$state->pathCost : null,
@@ -686,6 +738,22 @@ class Helper
                 'txOk' => $state && $state->txOk !== null ? (int)$state->txOk : null,
                 'txBusy' => $state && $state->txBusy !== null ? (int)$state->txBusy : null,
                 'standby' => $state ? (bool)$state->standby : false,
+                'unknownType' => $state && $state->unknownType !== null ? (int)$state->unknownType : null,
+                'unknownDeviceId' => $state ? $state->unknownDeviceId : null,
+                'unknownLastHop' => $state && $state->unknownLastHop !== null ? (int)$state->unknownLastHop : null,
+                'unknownRssi' => $state && $state->unknownRssi !== null ? (int)$state->unknownRssi : null,
+                'unknownSnr' => $state && $state->unknownSnr !== null ? (int)$state->unknownSnr : null,
+                'unknownAgeMs' => $state && $state->unknownAgeMs !== null ? (int)$state->unknownAgeMs : null,
+                'txHost' => $state && $state->txHost !== null ? (int)$state->txHost : null,
+                'rxDownlink' => $state && $state->rxDownlink !== null ? (int)$state->rxDownlink : null,
+                'unknownSrc' => $state && $state->unknownSrc !== null ? (int)$state->unknownSrc : null,
+                'unknownPlen' => $state && $state->unknownPlen !== null ? (int)$state->unknownPlen : null,
+                'neighbourCount' => $state && $state->neighbourCount !== null ? (int)$state->neighbourCount : null,
+                'epoch' => $state && $state->epoch !== null ? (int)$state->epoch : null,
+                'allocVersion' => $state && $state->allocVersion !== null ? (int)$state->allocVersion : null,
+                'allocatedAddresses' => $state && $state->allocatedAddresses !== null ? (int)$state->allocatedAddresses : null,
+                'overheadPercent' => $state && $state->overheadPercent !== null ? (float)$state->overheadPercent : null,
+                'ackTimeoutMs' => $state && $state->ackTimeoutMs !== null ? (int)$state->ackTimeoutMs : null,
                 'snapshotTime' => (int)$snapshot->snapshotTime,
                 'controlId' => $device->controlId,
                 'controlNumber' => $device->controlNumber,
@@ -697,10 +765,12 @@ class Helper
                 'connectedToInternet' => (bool)$device->connectedToInternet,
             ];
             $drawableDeviceIds[$deviceId] = true;
+            $representedBTAddress[$device->BTAddress] = true;
         }
 
-        // Neighbour links: resolve snapshot-local addr -> deviceId, keep only links
-        // whose both ends are drawable, dedupe A-B/B-A, keep the best (lowest) cost.
+        // Neighbour links: resolve snapshot-local addr -> deviceId, keep only links whose both ends
+        // are drawable, dedupe A-B/B-A. Each end's own reported cost is kept separately
+        // (costFrom/costTo) so both directions can be shown; `cost` stays the min for colouring.
         $links = [];
         foreach ($snapshotNodes as $node) {
             $fromDeviceId = strtoupper($node['deviceId']);
@@ -713,12 +783,24 @@ class Helper
                 if (!isset($drawableDeviceIds[$toDeviceId])) continue;
                 $key = $fromDeviceId < $toDeviceId ? "$fromDeviceId|$toDeviceId" : "$toDeviceId|$fromDeviceId";
                 $cost = isset($neighbour['cost']) ? (int)$neighbour['cost'] : null;
-                if (!isset($links[$key]) || ($cost !== null && ($links[$key]['cost'] === null || $cost < $links[$key]['cost']))) {
-                    $links[$key] = [
-                        'fromBTAddress' => $deviceByDeviceId[$fromDeviceId]->BTAddress,
-                        'toBTAddress' => $deviceByDeviceId[$toDeviceId]->BTAddress,
-                        'cost' => $cost,
-                    ];
+                if (!isset($links[$key])) {
+                    $fromBT = $deviceByDeviceId[$fromDeviceId]->BTAddress;
+                    $toBT = $deviceByDeviceId[$toDeviceId]->BTAddress;
+                    $links[$key] = $fromDeviceId < $toDeviceId
+                        ? ['fromBTAddress' => $fromBT, 'toBTAddress' => $toBT]
+                        : ['fromBTAddress' => $toBT, 'toBTAddress' => $fromBT];
+                    $links[$key]['cost'] = null;
+                    $links[$key]['costFrom'] = null;
+                    $links[$key]['costTo'] = null;
+                }
+                // $fromDeviceId reports $cost to reach $toDeviceId; file it on that end.
+                if ($deviceByDeviceId[$fromDeviceId]->BTAddress === $links[$key]['fromBTAddress']) {
+                    $links[$key]['costFrom'] = $cost;
+                } else {
+                    $links[$key]['costTo'] = $cost;
+                }
+                if ($cost !== null && ($links[$key]['cost'] === null || $cost < $links[$key]['cost'])) {
+                    $links[$key]['cost'] = $cost;
                 }
             }
         }
@@ -747,7 +829,7 @@ class Helper
             }
         }
 
-        $rootState = $stateByBTAddress[$snapshot->BTAddress] ?? null;
+        $rootState = $snapshot ? ($stateByBTAddress[$snapshot->BTAddress] ?? null) : null;
         if ($rootState) {
             $res['health'] = [
                 'epoch' => $rootState->epoch !== null ? (int)$rootState->epoch : null,
@@ -759,6 +841,68 @@ class Helper
             ];
         }
 
+        // Self-nodes: a device with a fresh MeshState row that the root's tree doesn't cover (address
+        // conflict, stale epoch, or no root snapshot at all) still gets a node built from its OWN report,
+        // so its marker popup shows its self-reported mesh state + topology instead of going blank.
+        foreach ($states as $state) {
+            if (isset($representedBTAddress[$state->BTAddress])) continue;
+            $device = $deviceByBTAddress[$state->BTAddress] ?? null;
+            if (!$isDrawable($device)) continue;
+
+            $selfDeviceId = $state->deviceId !== null ? $state->deviceId : strtoupper($device->deviceId);
+            $parentBTAddress = null;
+            if ($state->parentAddr !== null) {
+                $parentAddr = (int)$state->parentAddr;
+                if ($parentAddr > 0 && isset($addrToDeviceId[$parentAddr]) && $addrToDeviceId[$parentAddr] !== $selfDeviceId) {
+                    $parentDevice = $deviceByDeviceId[$addrToDeviceId[$parentAddr]] ?? null;
+                    if ($isDrawable($parentDevice)) $parentBTAddress = $parentDevice->BTAddress;
+                }
+            }
+
+            $nodes[] = [
+                'BTAddress' => $device->BTAddress,
+                'deviceId' => $selfDeviceId,
+                'addr' => $state->addr !== null ? (int)$state->addr : null,
+                'isRoot' => (bool)$state->isRoot,
+                'parentBTAddress' => $parentBTAddress,
+                'directParentBTAddress' => $parentBTAddress,
+                'directDeviceId' => $state->deviceId,
+                'directUpdateTime' => $state->updateTime,
+                'hopCount' => $state->hopCount !== null ? (int)$state->hopCount : null,
+                'state' => $state->state !== null ? (int)$state->state : null,
+                'pathCost' => $state->pathCost !== null ? (int)$state->pathCost : null,
+                'transmitQueue' => $state->transmitQueue !== null ? (int)$state->transmitQueue : null,
+                'txOk' => $state->txOk !== null ? (int)$state->txOk : null,
+                'txBusy' => $state->txBusy !== null ? (int)$state->txBusy : null,
+                'standby' => (bool)$state->standby,
+                'unknownType' => $state->unknownType !== null ? (int)$state->unknownType : null,
+                'unknownDeviceId' => $state->unknownDeviceId,
+                'unknownLastHop' => $state->unknownLastHop !== null ? (int)$state->unknownLastHop : null,
+                'unknownRssi' => $state->unknownRssi !== null ? (int)$state->unknownRssi : null,
+                'unknownSnr' => $state->unknownSnr !== null ? (int)$state->unknownSnr : null,
+                'unknownAgeMs' => $state->unknownAgeMs !== null ? (int)$state->unknownAgeMs : null,
+                'txHost' => $state->txHost !== null ? (int)$state->txHost : null,
+                'rxDownlink' => $state->rxDownlink !== null ? (int)$state->rxDownlink : null,
+                'unknownSrc' => $state->unknownSrc !== null ? (int)$state->unknownSrc : null,
+                'unknownPlen' => $state->unknownPlen !== null ? (int)$state->unknownPlen : null,
+                'neighbourCount' => $state->neighbourCount !== null ? (int)$state->neighbourCount : null,
+                'epoch' => $state->epoch !== null ? (int)$state->epoch : null,
+                'allocVersion' => $state->allocVersion !== null ? (int)$state->allocVersion : null,
+                'allocatedAddresses' => $state->allocatedAddresses !== null ? (int)$state->allocatedAddresses : null,
+                'overheadPercent' => $state->overheadPercent !== null ? (float)$state->overheadPercent : null,
+                'ackTimeoutMs' => $state->ackTimeoutMs !== null ? (int)$state->ackTimeoutMs : null,
+                'snapshotTime' => $state->snapshotTime !== null ? (int)$state->snapshotTime : null,
+                'controlId' => $device->controlId,
+                'controlNumber' => $device->controlNumber,
+                'controlType' => $device->controlType,
+                'mapX' => $device->mapX,
+                'mapY' => $device->mapY,
+                'deviceName' => $device->name,
+                'recentlyReported' => (bool)$device->recentlyReported,
+                'connectedToInternet' => (bool)$device->connectedToInternet,
+            ];
+        }
+
         usort($nodes, function ($a, $b) {
             $ah = $a['hopCount'] === null ? PHP_INT_MAX : $a['hopCount'];
             $bh = $b['hopCount'] === null ? PHP_INT_MAX : $b['hopCount'];
@@ -766,7 +910,25 @@ class Helper
             return strcmp($a['BTAddress'], $b['BTAddress']);
         });
 
-        $res['updatedTime'] = (int)$snapshot->snapshotTime;
+        // Address-conflict detection: two live devices claiming the same mesh addr (e.g. one stuck on a
+        // stale allocation while the root handed that addr to someone else). Positive addrs only - 0/null
+        // is "unassigned" and legitimately shared.
+        $addrGroups = [];
+        foreach ($nodes as $node) {
+            if ($node['addr'] === null || $node['addr'] <= 0) continue;
+            $addrGroups[$node['addr']][] = $node;
+        }
+        $res['conflicts'] = [];
+        foreach ($addrGroups as $addr => $group) {
+            if (count($group) < 2) continue;
+            $res['conflicts'][] = [
+                'addr' => $addr,
+                'devices' => array_map(function ($n) {
+                    return ['BTAddress' => $n['BTAddress'], 'deviceId' => $n['deviceId'], 'deviceName' => $n['deviceName']];
+                }, $group),
+            ];
+        }
+
         $res['nodes'] = $nodes;
         $res['links'] = array_values($links);
         return $res;
@@ -1096,16 +1258,58 @@ class Helper
     /**
      * Commands for a poller to execute, long-polled from PendingCommands. Direct: commands addressed to
      * $btAddress itself. Relay: pending commands for siblings in the same competition that are NOT themselves
-     * currently polling (stale lastPollTime) - routed to a DevicePollerLinks pairing with a recent success if
-     * one exists and $btAddress is that poller, otherwise first-poller-to-ask wins (guarded by the conditional
-     * UPDATE so a command can't be handed to two pollers at once).
+     * currently polling (stale lastPollTime) - first-poller-to-ask wins (guarded by the conditional UPDATE so
+     * a command can't be handed to two pollers at once).
      */
+    /**
+     * ponytail: temporary read-only diagnostic for the relay-eligibility bug - runs the exact relay
+     * candidate SELECT from GetPendingCommandsForPoller with no claiming/side effects, plus the raw
+     * inputs, so the mismatch can be seen directly instead of guessed at. Remove once root-caused.
+     */
+    public function DebugRelayEligibility($btAddress) {
+        $deviceRows = $this->QueryAll("SELECT competitionId, lastPollTime, localIPAddress FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+        if (!$deviceRows) return ['error' => "No device with BTAddress $btAddress"];
+        $competitionId = $deviceRows[0]['competitionId'];
+        $pollerLocalIP = $deviceRows[0]['localIPAddress'];
+
+        $nowRow = $this->QueryAll("SELECT NOW() now");
+
+        $pendingForCompetition = $this->QueryAll(
+            "SELECT id, targetBTAddress, status, competitionId FROM DeviceCommands WHERE competitionId = :competitionId",
+            ['competitionId' => $competitionId]
+        );
+
+        $relayCandidates = $this->QueryAll("SELECT dc.id, dc.targetBTAddress, dc.status, d.lastPollTime targetLastPollTime,
+                TIMESTAMPDIFF(SECOND, d.lastPollTime, NOW()) targetPollAgeSeconds,
+                d.localIPAddress targetLocalIPAddress,
+                SUBSTRING_INDEX(d.localIPAddress, '.', 2) targetIpPrefix,
+                SUBSTRING_INDEX(:pollerLocalIP, '.', 2) pollerIpPrefix
+            FROM DeviceCommands dc
+            JOIN Devices d ON d.BTAddress = dc.targetBTAddress
+            WHERE dc.status = 'pending' AND dc.competitionId = :competitionId
+                AND dc.targetBTAddress != :btAddress
+                AND (d.lastPollTime IS NULL OR d.lastPollTime < NOW() - INTERVAL 1 MINUTE)
+                AND SUBSTRING_INDEX(d.localIPAddress, '.', 2) = SUBSTRING_INDEX(:pollerLocalIP2, '.', 2)",
+            ['competitionId' => $competitionId, 'btAddress' => $btAddress, 'pollerLocalIP' => $pollerLocalIP, 'pollerLocalIP2' => $pollerLocalIP]);
+
+        return [
+            'pollerLocalIPAddress' => $pollerLocalIP,
+            'pollerBTAddress' => $btAddress,
+            'pollerCompetitionId' => $competitionId,
+            'pollerCompetitionIdType' => gettype($competitionId),
+            'now' => $nowRow ? $nowRow[0]['now'] : null,
+            'allPendingOrOtherStatusInCompetition' => $pendingForCompetition,
+            'relayCandidatesFound' => $relayCandidates,
+        ];
+    }
+
     public function GetPendingCommandsForPoller($btAddress) {
         $this->RunSql("UPDATE Devices SET lastPollTime = NOW() WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
 
-        $deviceRows = $this->QueryAll("SELECT competitionId FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
+        $deviceRows = $this->QueryAll("SELECT competitionId, localIPAddress FROM Devices WHERE BTAddress = :btAddress", ['btAddress' => $btAddress]);
         if (!$deviceRows) return [];
         $competitionId = $deviceRows[0]['competitionId'];
+        $pollerLocalIP = $deviceRows[0]['localIPAddress'];
 
         $commands = [];
 
@@ -1126,21 +1330,27 @@ class Helper
         }
 
         if ($competitionId !== null) {
-            $relayCandidates = $this->QueryAll("SELECT dc.id, dc.targetBTAddress, dc.path, dc.params, d.localIPAddress,
-                    pl.pollerBTAddress preferredPoller
+            // ponytail: no longer prefers a past-successful DevicePollerLinks pairing - that preference was
+            // implemented as a hard exclusion (one historical link row per poller, so any poller other than
+            // an exact past match got skipped forever, even when nobody else was ever going to ask). In the
+            // real deployment (one elected poller per LAN) that contention barely exists, so first-currently-
+            // polling-device-to-ask is simpler and doesn't risk starving a command. DevicePollerLinks is still
+            // written for diagnostics, just not read here.
+            // Same-LAN heuristic: only relay to a target whose local IP shares the poller's first two octets
+            // (e.g. 192.168.x.x) - a poller on a different network can never reach the target's local IP
+            // anyway, so this keeps it from grabbing (and failing) a command meant for that other network's
+            // own poller. A null localIPAddress on either side can't match (SQL NULL semantics), so a poller
+            // with no recorded local IP yet simply isn't eligible to relay until it has one.
+            $relayCandidates = $this->QueryAll("SELECT dc.id, dc.targetBTAddress, dc.path, dc.params, d.localIPAddress
                 FROM DeviceCommands dc
                 JOIN Devices d ON d.BTAddress = dc.targetBTAddress
-                LEFT JOIN DevicePollerLinks pl ON pl.targetBTAddress = dc.targetBTAddress
-                    AND pl.lastSuccessTime IS NOT NULL
-                    AND (pl.lastFailureTime IS NULL OR pl.lastFailureTime < pl.lastSuccessTime)
                 WHERE dc.status = 'pending' AND dc.competitionId = :competitionId
                     AND dc.targetBTAddress != :btAddress
-                    AND (d.lastPollTime IS NULL OR d.lastPollTime < NOW() - INTERVAL 30 SECOND)",
-                ['competitionId' => $competitionId, 'btAddress' => $btAddress]);
+                    AND (d.lastPollTime IS NULL OR d.lastPollTime < NOW() - INTERVAL 1 MINUTE)
+                    AND SUBSTRING_INDEX(d.localIPAddress, '.', 2) = SUBSTRING_INDEX(:pollerLocalIP, '.', 2)",
+                ['competitionId' => $competitionId, 'btAddress' => $btAddress, 'pollerLocalIP' => $pollerLocalIP]);
 
             foreach ($relayCandidates as $c) {
-                if ($c['preferredPoller'] !== null && $c['preferredPoller'] !== $btAddress) continue;
-
                 $stmt = $this->db->prepare("UPDATE DeviceCommands SET status = 'in_flight', pollerBTAddress = :poller, deliveredTime = NOW(), updateTime = NOW()
                     WHERE id = :id AND status = 'pending'");
                 $stmt->execute(['poller' => $btAddress, 'id' => $c['id']]);

@@ -494,6 +494,19 @@ class McpMonitorTools
                 . ' alloc=' . self::isoOrDash($m['allocatedAddresses']) . ' epoch=' . self::isoOrDash($m['epoch']) . ' overhead=' . self::isoOrDash($m['overheadPercent']) . '%'
                 . ' ackTimeout=' . self::isoOrDash($m['ackTimeoutMs']) . 'ms standby=' . self::yesNo($m['standby'] == 1)
                 . ' (updated ' . self::isoOrDash($m['updateTime']) . ')';
+            if (isset($m['txHost']) || isset($m['rxDownlink'])) {
+                $lines[] = 'Uplink: txHost=' . self::isoOrDash($m['txHost'] ?? null) . ' rxDownlink=' . self::isoOrDash($m['rxDownlink'] ?? null);
+            }
+            if (isset($m['unknownType']) && (int)$m['unknownType'] > 0) {
+                $lines[] = 'Unknown source: type=' . self::isoOrDash($m['unknownType'])
+                    . ' devid=' . self::isoOrDash($m['unknownDeviceId'])
+                    . ' lastHop=' . self::isoOrDash($m['unknownLastHop'])
+                    . ' src=' . self::isoOrDash($m['unknownSrc'] ?? null)
+                    . ' plen=' . self::isoOrDash($m['unknownPlen'] ?? null)
+                    . ' rssi=' . self::isoOrDash($m['unknownRssi'])
+                    . ' snr=' . self::isoOrDash($m['unknownSnr'])
+                    . ' ageMs=' . self::isoOrDash($m['unknownAgeMs']);
+            }
         } else {
             $lines[] = 'Mesh state: none';
         }
@@ -576,6 +589,12 @@ class McpMonitorTools
         if ($unresolvedParent) $issues[] = 'parent unresolved for ' . implode(', ', $unresolvedParent);
         if ($topo['health'] !== null && $topo['health']['allocatedAddresses'] !== null && $topo['health']['allocatedAddresses'] > count($topo['nodes'])) {
             $issues[] = 'root reports ' . $topo['health']['allocatedAddresses'] . ' allocated addresses but only ' . count($topo['nodes']) . ' node(s) are drawable (devices without map position are hidden; may also be stale allocations - compare allocVersion across repeated calls: unchanged means this read just caught a polling-timing gap, changed means the allocation table is genuinely still moving)';
+        }
+        foreach (($topo['conflicts'] ?? []) as $c) {
+            $names = array_map(function ($d) {
+                return $d['deviceName'] ?: $d['deviceId'];
+            }, $c['devices']);
+            $issues[] = 'addr ' . $c['addr'] . ' claimed by ' . implode(' and ', $names);
         }
         $lines[] = 'issues: ' . ($issues ? implode('; ', $issues) : 'none');
 

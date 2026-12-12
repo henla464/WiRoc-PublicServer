@@ -165,6 +165,11 @@
                 <th scope="col">Adapter instance</th>
                 <th scope="col">Message type</th>
                 <th scope="col">Date/time</th>
+                <th scope="col">Message ID</th>
+                <th scope="col">Punch No</th>
+                <th scope="col">SI card number</th>
+                <th scope="col">Station number</th>
+                <th scope="col">Punch time</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -185,6 +190,11 @@
                 <th scope="col">Adapter instance</th>
                 <th scope="col">Message type</th>
                 <th scope="col">Date/time</th>
+                <th scope="col">Message ID</th>
+                <th scope="col">Punch No</th>
+                <th scope="col">SI card number</th>
+                <th scope="col">Station number</th>
+                <th scope="col">Punch time</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -647,9 +657,9 @@
               if (this.status == "Received") {
                 $("#ReceivedMessagesAggregated tbody").append(
                   "<tr><td>" +
-                    this.adapterInstance +
+                    escapeHtml(this.adapterInstance) +
                     "</td><td>" +
-                    this.messageType +
+                    escapeHtml(this.messageType) +
                     "</td><td>" +
                     this.noOfMessages +
                     "</td></tr>"
@@ -657,9 +667,9 @@
               } else if (this.status == "Sent") {
                 $("#SentMessagesAggregated tbody").append(
                   "<tr><td>" +
-                    this.adapterInstance +
+                    escapeHtml(this.adapterInstance) +
                     "</td><td>" +
-                    this.messageType +
+                    escapeHtml(this.messageType) +
                     "</td><td>" +
                     this.noOfMessages +
                     "</td></tr>"
@@ -689,6 +699,34 @@
           });
         }
 
+        function escapeHtml(v) {
+          return String(v)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+        }
+
+        function fmtCell(v) {
+          return v == null ? "" : escapeHtml(v);
+        }
+
+        function formatPunchTime(punchTime) {
+          if (punchTime == null) {
+            return "";
+          }
+          var totalSeconds = Math.floor(punchTime / 10);
+          var tenths = punchTime % 10;
+          var h = Math.floor(totalSeconds / 3600);
+          var m = Math.floor((totalSeconds % 3600) / 60);
+          var s = totalSeconds % 60;
+          function pad2(n) {
+            return String(n).padStart(2, "0");
+          }
+          return pad2(h) + ":" + pad2(m) + ":" + pad2(s) + "." + tenths;
+        }
+
         function loadMessages() {
           $.ajax({
             url:
@@ -703,21 +741,41 @@
               if (this.status == "Received") {
                 $("#ReceivedMessages tbody").append(
                   "<tr><td>" +
-                    this.adapterInstance +
+                    escapeHtml(this.adapterInstance) +
                     "</td><td>" +
-                    this.messageType +
+                    escapeHtml(this.messageType) +
                     "</td><td>" +
                     this.createdTime +
+                    "</td><td>" +
+                    fmtCell(this.messageId) +
+                    "</td><td>" +
+                    (this.messageType == "SIMessageDouble" ? fmtCell(this.punchNumber) + "/2" : "") +
+                    "</td><td>" +
+                    fmtCell(this.siCardNumber) +
+                    "</td><td>" +
+                    fmtCell(this.stationNumber) +
+                    "</td><td>" +
+                    formatPunchTime(this.punchTime) +
                     "</td></tr>"
                 );
               } else if (this.status == "Sent") {
                 $("#SentMessages tbody").append(
                   "<tr><td>" +
-                    this.adapterInstance +
+                    escapeHtml(this.adapterInstance) +
                     "</td><td>" +
-                    this.messageType +
+                    escapeHtml(this.messageType) +
                     "</td><td>" +
                     this.createdTime +
+                    "</td><td>" +
+                    fmtCell(this.messageId) +
+                    "</td><td>" +
+                    (this.messageType == "SIMessageDouble" ? fmtCell(this.punchNumber) + "/2" : "") +
+                    "</td><td>" +
+                    fmtCell(this.siCardNumber) +
+                    "</td><td>" +
+                    fmtCell(this.stationNumber) +
+                    "</td><td>" +
+                    formatPunchTime(this.punchTime) +
                     "</td></tr>"
                 );
               }

@@ -200,7 +200,7 @@ class Helper
             internalSRRREDAckEnabled boolean, internalSRRBLUEEnabled boolean, internalSRRBLUEAckEnabled boolean, SRRDongleREDFound boolean, SRRDongleREDAckEnabled boolean, SRRDongleBLUEFound boolean, SRRDongleBLUEAckEnabled boolean, internalSRRREDDirection boolean,
             internalSRRBLUEDirection boolean, tcpIPSirapEnabled boolean, serialPortBaudRate boolean, serialPortDirection boolean, siMasterConnectedOnUSB1 boolean, siMasterConnectedOnUSB2 boolean, updateTime datetime, createdTime datetime, PRIMARY KEY (id))';
 		$stmt = $this->db->query($sql);
-		$sql = 'CREATE TABLE IF NOT EXISTS MessageStats (id int NOT NULL AUTO_INCREMENT, BTAddress varchar(50), adapterInstance varchar(50), 
+		$sql = 'CREATE TABLE IF NOT EXISTS MessageStats (id int NOT NULL AUTO_INCREMENT, BTAddress varchar(50), adapterInstance varchar(50),
 				messageType varchar(50), status varchar(50), noOfMessages int, createdTime datetime, updateTime datetime, PRIMARY KEY (id))';
 		$stmt = $this->db->query($sql);
 
@@ -377,6 +377,17 @@ class Helper
         $sql = "ALTER TABLE Users ADD COLUMN IF NOT EXISTS deletionGuid varchar(50)";
         $stmt = $this->db->query($sql);
         $sql = "ALTER TABLE Users ADD COLUMN IF NOT EXISTS deletionTime datetime";
+        $stmt = $this->db->query($sql);
+
+        $sql = "ALTER TABLE MessageStats ADD COLUMN IF NOT EXISTS messageId varchar(50)";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MessageStats ADD COLUMN IF NOT EXISTS siCardNumber int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MessageStats ADD COLUMN IF NOT EXISTS stationNumber int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MessageStats ADD COLUMN IF NOT EXISTS punchTime int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MessageStats ADD COLUMN IF NOT EXISTS punchNumber int";
         $stmt = $this->db->query($sql);
 
         $sql = "CREATE TABLE IF NOT EXISTS DeviceAccesses (id int NOT NULL AUTO_INCREMENT, BTAddress varchar(50) NOT NULL, UserId int NOT NULL,

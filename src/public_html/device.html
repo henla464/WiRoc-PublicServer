@@ -716,15 +716,15 @@
           if (punchTime == null) {
             return "";
           }
-          var totalSeconds = Math.floor(punchTime / 10);
-          var tenths = punchTime % 10;
+          var totalSeconds = Math.floor(punchTime / 100);
+          var hundredths = punchTime % 100;
           var h = Math.floor(totalSeconds / 3600);
           var m = Math.floor((totalSeconds % 3600) / 60);
           var s = totalSeconds % 60;
           function pad2(n) {
             return String(n).padStart(2, "0");
           }
-          return pad2(h) + ":" + pad2(m) + ":" + pad2(s) + "." + tenths;
+          return pad2(h) + ":" + pad2(m) + ":" + pad2(s) + "." + pad2(hundredths);
         }
 
         function loadMessages() {

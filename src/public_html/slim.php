@@ -2301,7 +2301,7 @@ $app->get('/api/v1/Devices/{BTAddress}/MessageStats', function (Request $request
 		$sql = "SELECT MessageStats.BTAddress, MessageStats.adapterInstance, MessageStats.messageType, 
 			(SELECT MessageStats.status FROM MessageStats ims WHERE ims.BTAddress = MessageStats.BTAddress 
 			and ims.adapterInstance = MessageStats.adapterInstance and ims.messageType = MessageStats.messageType ORDER BY ims.createdTime desc LIMIT 1) as status, 
-			sum(MessageStats.noOfMessages) as noOfMessages, max(MessageStats.updateTime) as updateTime, max(MessageStats.createdTime) as createdTime 
+			cast(sum(CASE WHEN MessageStats.messageType = 'SIMessageDouble' THEN MessageStats.noOfMessages / 2 ELSE MessageStats.noOfMessages END) as unsigned) as noOfMessages, max(MessageStats.updateTime) as updateTime, max(MessageStats.createdTime) as createdTime
 			FROM MessageStats WHERE MessageStats.BTAddress = :BTAddress GROUP BY MessageStats.BTAddress, MessageStats.adapterInstance, 
 			MessageStats.messageType, status " . $sort . " " . $limit;
 	} else {
@@ -2311,6 +2311,68 @@ $app->get('/api/v1/Devices/{BTAddress}/MessageStats', function (Request $request
     $response->getBody()->write(json_encode($deviceStats));
     return $response;
 })->setName("getMessageStatsOfADevice");
+
+
+/**
+     * @SWG\Get(
+     *     path="/api/v1/Devices/{BTAddress}/MessageStats/PunchStats",
+     *     description="Returns the number of unique punches per station for a device",
+     *     operationId="getDevicePunchStats",
+     *     @SWG\Parameter(
+     *         description="BT address of the device",
+     *         in="path",
+     *         name="BTAddress",
+     *         required=true,
+     *         type="string"
+     *     ),
+     *     @SWG\Parameter(
+     *         description="filter by status (Received or Sent)",
+     *         in="query",
+     *         name="status",
+     *         required=false,
+     *         type="string"
+     *     ),
+     *     produces={"application/json"},
+     *     @SWG\Response(
+     *         response=200,
+     *         description="Punch stats response",
+     *         @SWG\Schema(
+     *             type="array",
+     *             @SWG\Items(
+     *                 type="object",
+     *                 @SWG\Property(property="stationNumber", type="integer"),
+     *                 @SWG\Property(property="punchCount", type="integer")
+     *             )
+     *         ),
+     *     ),
+     *     @SWG\Response(
+     *         response="default",
+     *         description="unexpected error",
+     *         @SWG\Schema(
+     *             ref="#/definitions/ErrorModel"
+     *         )
+     *     )
+     * )
+     */
+$app->get('/api/v1/Devices/{BTAddress}/MessageStats/PunchStats', function (Request $request, Response $response) {
+    $BTAddress = $request->getAttribute('BTAddress');
+    $status = $request->getQueryParams()['status'] ?? '';
+    $statusFilter = '';
+    $params = ['BTAddress' => $BTAddress];
+    if ($status !== '') {
+        $statusFilter = 'AND MessageStats.status = :status';
+        $params['status'] = $status;
+    }
+    $sql = "SELECT stationNumber, COUNT(DISTINCT siCardNumber, punchTime) as punchCount
+            FROM MessageStats
+            WHERE BTAddress = :BTAddress AND stationNumber IS NOT NULL AND siCardNumber IS NOT NULL AND punchTime IS NOT NULL
+            $statusFilter
+            GROUP BY stationNumber
+            ORDER BY stationNumber";
+    $rows = $this->get('helper')->GetAllBySql(stdClass::class, $sql, $params);
+    $response->getBody()->write(json_encode($rows));
+    return $response;
+})->setName("getDevicePunchStats");
 
 
 

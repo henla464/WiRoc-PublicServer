@@ -113,7 +113,45 @@
 
     <div class="d-flex flex-wrap">
       <div class="container col-md-6 gx-2">
-        <h2>Number of messages received</h2>
+        <h2>Punches per control (received)</h2>
+        <div class="table-responsive">
+          <table
+            class="table table-striped table-hover table-sm"
+            id="PunchStatsReceived"
+          >
+            <caption></caption>
+            <thead>
+              <tr>
+                <th scope="col">Control number</th>
+                <th scope="col">Number of punches</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="container col-md-6 gx-2">
+        <h2>Punches per control (sent)</h2>
+        <div class="table-responsive">
+          <table
+            class="table table-striped table-hover table-sm"
+            id="PunchStatsSent"
+          >
+            <caption></caption>
+            <thead>
+              <tr>
+                <th scope="col">Control number</th>
+                <th scope="col">Number of punches</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="container col-md-6 gx-2">
+        <h2>Number of messages (received)</h2>
         <div class="table-responsive">
           <table
             class="table table-striped table-hover table-sm"
@@ -133,7 +171,7 @@
       </div>
 
       <div class="container col-md-6 gx-2">
-        <h2>Number of messages sent</h2>
+        <h2>Number of messages (sent)</h2>
         <div class="table-responsive">
           <table
             class="table table-striped table-hover table-sm"
@@ -153,7 +191,7 @@
       </div>
 
       <div class="container col-md-6 gx-2">
-        <h2>Messages received</h2>
+        <h2>Messages (received)</h2>
         <div class="table-responsive">
           <table
             class="table table-striped table-hover table-sm"
@@ -168,7 +206,7 @@
                 <th scope="col">Message ID</th>
                 <th scope="col">Punch No</th>
                 <th scope="col">SI card number</th>
-                <th scope="col">Station number</th>
+                <th scope="col">Control number</th>
                 <th scope="col">Punch time</th>
               </tr>
             </thead>
@@ -178,7 +216,7 @@
       </div>
 
       <div class="container col-md-6 gx-2">
-        <h2>Messages sent</h2>
+        <h2>Messages (sent)</h2>
         <div class="table-responsive">
           <table
             class="table table-striped table-hover table-sm"
@@ -193,7 +231,7 @@
                 <th scope="col">Message ID</th>
                 <th scope="col">Punch No</th>
                 <th scope="col">SI card number</th>
-                <th scope="col">Station number</th>
+                <th scope="col">Control number</th>
                 <th scope="col">Punch time</th>
               </tr>
             </thead>
@@ -303,14 +341,41 @@
           console.log(maxDateTimeStr);
           console.log(yesterdayDateOnly), console.log(todayDateOnly);
 
-          // Convert boolean status to numeric (1=true, 0=false)
-          const anyPunchNotAcked = latestStatuses.map((s) => ({
-            x: s.createdTime,
-            y: s.allLoraPunchesSentOK == 0 ? 1 : 0,
-          }));
-          if (hasData) {
-            console.log(latestStatuses[0].allLoraPunchesSentOK);
-          }
+          const unackedPunchBackground = {
+            id: "unackedPunchBackground",
+            beforeDatasetsDraw(chart) {
+              const area = chart.chartArea;
+              const xScale = chart.scales.x;
+              if (!area || !xScale || !latestStatuses) return;
+              const ctx = chart.ctx;
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top
+              );
+              ctx.clip();
+              ctx.fillStyle = "rgba(255, 0, 0, 0.2)";
+              latestStatuses.forEach(function (s) {
+                if (s.allLoraPunchesSentOK == 0) {
+                  const end = new Date(s.createdTime).getTime();
+                  const x1 = xScale.getPixelForValue(end);
+                  const x0 = xScale.getPixelForValue(end - 5 * 60 * 1000);
+                  if (isFinite(x0) && isFinite(x1)) {
+                    ctx.fillRect(
+                      Math.min(x0, x1),
+                      area.top,
+                      Math.abs(x1 - x0),
+                      area.bottom - area.top
+                    );
+                  }
+                }
+              });
+              ctx.restore();
+            },
+          };
 
           const data = {
             labels: [yesterdayDateOnly, todayDateOnly, tomorrowDateOnly],
@@ -343,31 +408,13 @@
                 },
                 yAxisID: "y1",
               },
-              // Boolean status (blue)
-              {
-                label: "Any unacknowledged punches",
-                data: anyPunchNotAcked,
-                borderColor: "#FF0000",
-                backgroundColor: "#FF0000",
-                borderWidth: 2,
-                pointRadius: 5,
-                pointHoverRadius: 7,
-                parsing: {
-                  xAxisKey: "x",
-                  yAxisKey: "y",
-                },
-                yAxisID: "y2",
-                // Customize the appearance to make booleans clear
-                fill: true,
-                stepped: true, // Makes abrupt changes between 0 and 1
-                tension: 0, // No smoothing for boolean values
-              },
             ],
           };
 
           const configBatteryChart = {
             type: "line",
             data: data,
+            plugins: [unackedPunchBackground],
             options: {
               maintainAspectRatio: false,
               parsing: {
@@ -386,16 +433,8 @@
                       let label = context.dataset.label || "";
                       if (context.datasetIndex === 0) {
                         return label + ": " + context.parsed.y + "%";
-                      } else if (context.datasetIndex === 1) {
-                        return label + ": " + context.parsed.y;
                       } else {
-                        return (
-                          label +
-                          ": " +
-                          (context.parsed.y === 1
-                            ? "At least one punch not acked"
-                            : "All acked")
-                        );
+                        return label + ": " + context.parsed.y;
                       }
                     },
                   },
@@ -460,25 +499,6 @@
                   grid: {
                     drawOnChartArea: false,
                   },
-                },
-                y2: {
-                  // Boolean axis (far right)
-                  //type: "linear",
-                  display: true,
-                  position: "right",
-                  min: -0,
-                  max: 1.1,
-                  ticks: {
-                    callback: function (value) {
-                      // Map numeric values back to text labels
-                      if (value === 0) return "No - all good";
-                      if (value === 1) return "Yes";
-                      return "";
-                    },
-                    stepSize: 1,
-                  },
-                  title: { display: true, text: "Unacknowledged punches" },
-                  grid: { drawOnChartArea: false },
                 },
               },
             },
@@ -684,18 +704,33 @@
 
             var tooltip =
               'Quotes (") match phrases. (not) excludes a match from the results. (or) can be used to do Or searches. I.e. [red or blue] will match either red or blue. Numeric values support >=, >, <=, <, = and != operators.';
-            // Initialise Plugin
             var optionsbasic = {
               columnFilters: [
-                { columnName: "Adapter instance", inputType: "text" },
-                { columnName: "Message type", inputType: "text" },
-                { columnName: "Number of messages", inputType: "text" },
+                {
+                  columnName: "Adapter instance",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Message type",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Number of messages",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
               ],
               enableCookies: false,
             };
 
-            //$("#ReceivedMessagesAggregated").tableFilter(optionsbasic);
-            //$("#SentMessagesAggregated").tableFilter(optionsbasic);
+            if (!$("#ReceivedMessagesAggregated").hasClass("tableFilter")) {
+              $("#ReceivedMessagesAggregated").tableFilter(optionsbasic);
+            }
+            if (!$("#SentMessagesAggregated").hasClass("tableFilter")) {
+              $("#SentMessagesAggregated").tableFilter(optionsbasic);
+            }
           });
         }
 
@@ -786,18 +821,104 @@
 
             var tooltip =
               'Quotes (") match phrases. (not) excludes a match from the results. (or) can be used to do Or searches. I.e. [red or blue] will match either red or blue. Numeric values support >=, >, <=, <, = and != operators.';
-            // Initialise Plugin
             var optionsbasic = {
               columnFilters: [
-                { columnName: "Adapter instance", inputType: "text" },
-                { columnName: "Message type", inputType: "text" },
-                { columnName: "Date/Time", inputType: "text" },
+                {
+                  columnName: "Adapter instance",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Message type",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Date/time",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Message ID",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Punch No",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "SI card number",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Control number",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Punch time",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
               ],
               enableCookies: false,
             };
 
-            //$("#ReceivedMessages").tableFilter(optionsbasic);
-            //$("#SentMessages").tableFilter(optionsbasic);
+            if (!$("#ReceivedMessages").hasClass("tableFilter")) {
+              $("#ReceivedMessages").tableFilter(optionsbasic);
+            }
+            if (!$("#SentMessages").hasClass("tableFilter")) {
+              $("#SentMessages").tableFilter(optionsbasic);
+            }
+          });
+        }
+
+        function loadPunchStats(status, tableId) {
+          $.ajax({
+            url:
+              "/api/v1/Devices/" +
+              btAddressOfDevice.replaceAll(":", "%3A") +
+              "/MessageStats/PunchStats?status=" +
+              status,
+          }).then(function (data) {
+            $("#" + tableId + " tbody").empty();
+            const stats = JSON.parse(data);
+            $.each(stats, function () {
+              $("#" + tableId + " tbody").append(
+                "<tr><td>" +
+                  this.stationNumber +
+                  "</td><td>" +
+                  this.punchCount +
+                  "</td></tr>"
+              );
+            });
+
+            $("#" + tableId).tablesorter({ theme: "bootstrap" });
+
+            var tooltip =
+              'Quotes (") match phrases. (not) excludes a match from the results. (or) can be used to do Or searches. I.e. [red or blue] will match either red or blue. Numeric values support >=, >, <=, <, = and != operators.';
+            var optionsbasic = {
+              columnFilters: [
+                {
+                  columnName: "Control number",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+                {
+                  columnName: "Number of punches",
+                  inputType: "text",
+                  toolTipMessage: tooltip,
+                },
+              ],
+              enableCookies: false,
+            };
+
+            if (!$("#" + tableId).hasClass("tableFilter")) {
+              $("#" + tableId).tableFilter(optionsbasic);
+            }
           });
         }
 
@@ -916,6 +1037,8 @@
                   function () {
                     loadAggregated();
                     loadMessages();
+                    loadPunchStats("Received", "PunchStatsReceived");
+                    loadPunchStats("Sent", "PunchStatsSent");
                   },
                   function (fail) {}
                 );
@@ -940,6 +1063,8 @@
 
             loadAggregated();
             loadMessages();
+            loadPunchStats("Received", "PunchStatsReceived");
+            loadPunchStats("Sent", "PunchStatsSent");
             loadRemoteDevices();
             //setupAddItem();
             setupDeleteMessageStats();

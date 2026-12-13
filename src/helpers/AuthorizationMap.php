@@ -31,6 +31,7 @@ class AuthorizationMap {
             'getMessageStatsOfADevice',
             'getMessageStats',
             'getMessageStat',
+            'getDevicePunchStats',
             'getCompetitions',
             'getCompetition',
             'getCompetitionMap',

@@ -2021,6 +2021,11 @@
                     controlMap[this.id]._deviceBTMap || {};
                   controlMap[this.id]._deviceBTMap[this.deviceBTAddress] =
                     this.deviceHeadBTAddress || "";
+                  controlMap[this.id]._deviceRecentlyReportedMap =
+                    controlMap[this.id]._deviceRecentlyReportedMap || {};
+                  controlMap[this.id]._deviceRecentlyReportedMap[
+                    this.deviceBTAddress
+                  ] = this.deviceRecentlyReported == 1;
                 }
               });
               var groupedControls = Object.values(controlMap);
@@ -2134,6 +2139,7 @@
                   displayLabel: displayLabel,
                   symbolColor: symbolColor,
                   deviceBTMap: this._deviceBTMap || {},
+                  deviceRecentlyReportedMap: this._deviceRecentlyReportedMap || {},
                 };
                 var layerIdx = controlLayers.length;
                 controlLayers.push(layerEntry);
@@ -2235,6 +2241,8 @@
               function (remoteBT, headBT) {
                 // Skip if no headBT or it's its own gateway (direct internet)
                 if (!headBT || headBT === remoteBT) return;
+                // Only draw if the remote device reported recently (≤6 min)
+                if (!srcLayer.deviceRecentlyReportedMap[remoteBT]) return;
                 // Find gateway device's control
                 var gwLayer = btToLayer[headBT];
                 if (!gwLayer) return;
@@ -2522,6 +2530,10 @@
                 cm[this.id]._deviceBTMap = cm[this.id]._deviceBTMap || {};
                 cm[this.id]._deviceBTMap[this.deviceBTAddress] =
                   this.deviceHeadBTAddress || "";
+                cm[this.id]._deviceRecentlyReportedMap =
+                  cm[this.id]._deviceRecentlyReportedMap || {};
+                cm[this.id]._deviceRecentlyReportedMap[this.deviceBTAddress] =
+                  this.deviceRecentlyReported == 1;
               }
             });
             var gc = Object.values(cm);
@@ -2625,6 +2637,7 @@
                 devNames: devNames,
                 controlId: this.id,
                 deviceBTMap: this._deviceBTMap || {},
+                deviceRecentlyReportedMap: this._deviceRecentlyReportedMap || {},
               });
 
               // Draggable for edit access users on satellite map (only when unlocked)
@@ -2736,6 +2749,7 @@
               devMap,
               function (remoteBT, headBT) {
                 if (!headBT || headBT === remoteBT) return;
+                if (!srcLayer.deviceRecentlyReportedMap[remoteBT]) return;
                 var gwLayer = btToLayer[headBT];
                 if (!gwLayer || gwLayer.controlId === srcLayer.controlId)
                   return;

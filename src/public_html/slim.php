@@ -4141,7 +4141,8 @@ $app->get('/api/v1/Competitions/{competitionId}/Controls/withDevices', function 
     $sql = "SELECT c.id, c.controlNumber, c.name as controlName, c.description, c.mapX, c.mapY, c.controlType,
                    d.id as deviceId, d.name as deviceName, d.BTAddress as deviceBTAddress,
                    d.headBTAddress as deviceHeadBTAddress,
-                   d.batteryIsLow, IFNULL(ds.batteryLevel, 0) as batteryLevel, d.localIPAddress
+                   d.batteryIsLow, IFNULL(ds.batteryLevel, 0) as batteryLevel, d.localIPAddress,
+                   CASE WHEN d.reportTime > DATE_ADD(SYSDATE(), INTERVAL -6 MINUTE) THEN true ELSE false END as deviceRecentlyReported
             FROM Controls c
             LEFT JOIN Devices d ON d.controlId = c.id
             LEFT JOIN DeviceStatuses ds ON (ds.Id = (SELECT Id FROM DeviceStatuses WHERE BTAddress = d.BTAddress ORDER BY createdTime DESC LIMIT 1))

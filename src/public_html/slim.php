@@ -3089,7 +3089,16 @@ $app->get('/api/v1/WiRocPython2Releases', function ($request, $response) use ($a
 $app->post('/api/v1/WiRocPython2Releases', function (Request $request, Response $response) {
     $cls = WiRocPython2Release::class;
     $objectArray = json_decode($request->getBody(), true);
-    
+
+    $excludeId = array_key_exists("id", $objectArray) ? $objectArray['id'] : -1;
+    $duplicate = $this->get('helper')->GetBySql($cls,
+        "SELECT * FROM {$cls::$tableName} WHERE (releaseName = :releaseName OR versionNumber = :versionNumber) AND id != :excludeId",
+        ['releaseName' => $objectArray['releaseName'], 'versionNumber' => $objectArray['versionNumber'], 'excludeId' => $excludeId]);
+    if ($duplicate) {
+        $response->getBody()->write(json_encode(['error' => 'A release with that name or version number already exists.']));
+        return $response->withStatus(400);
+    }
+
     $urlToReleasePackage = 'https://github.com/henla464/WiRoc-Python-2/archive/v' . $objectArray['versionNumber'] . '.tar.gz';
     // Use basename() function to return the base name of file
     $localFilePath = "WiRocPython2ReleasePackages/" . basename($urlToReleasePackage);
@@ -3427,6 +3436,16 @@ $app->get('/api/v1/WiRocBLEAPIReleases/{releaseId}', function (Request $request,
 $app->post('/api/v1/WiRocBLEAPIReleases', function (Request $request, Response $response) {
     $cls = WiRocBLEAPIRelease::class;
     $objectArray = json_decode($request->getBody(), true);
+
+    $excludeId = array_key_exists("id", $objectArray) ? $objectArray['id'] : -1;
+    $duplicate = $this->get('helper')->GetBySql($cls,
+        "SELECT * FROM {$cls::$tableName} WHERE (releaseName = :releaseName OR versionNumber = :versionNumber) AND id != :excludeId",
+        ['releaseName' => $objectArray['releaseName'], 'versionNumber' => $objectArray['versionNumber'], 'excludeId' => $excludeId]);
+    if ($duplicate) {
+        $response->getBody()->write(json_encode(['error' => 'A release with that name or version number already exists.']));
+        return $response->withStatus(400);
+    }
+
     $urlToReleasePackage = 'https://github.com/henla464/WiRoc-BLE-API/archive/v' . $objectArray['versionNumber'] . '.tar.gz';
     // Use basename() function to return the base name of file
     $localFilePath = "WiRocBLEAPIReleasePackages/" . basename($urlToReleasePackage);

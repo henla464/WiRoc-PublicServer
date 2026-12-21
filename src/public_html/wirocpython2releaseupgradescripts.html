@@ -93,7 +93,7 @@
                         var jqTable = $("#" + tableName);
                         var jqTableTBody = $("#" + tableName + " tbody");
                         $.ajax({
-                                url: "/api/v1/" + tableName + "?sort=CreatedDate&limit=100",
+                                url: "/api/v1/" + tableName + "?sort=createdTime desc",
                                 dataType: "json"
                         }).then(function(items) {
                                 jqTableTBody.empty();
@@ -125,7 +125,7 @@
 
                 function loadReleaseDropDown() {
                         $.ajax({
-                                url: "/api/v1/" + releaseTableName + "?sort=CreatedTime desc&limit=100",
+                                url: "/api/v1/" + releaseTableName + "?sort=createdTime desc",
                                 dataType: "json"
                         }).then(function(items) {
                                 

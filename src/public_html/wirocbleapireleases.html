@@ -95,7 +95,7 @@
                 var jqTable = $("#" + tableName);
                 var jqTableTBody = $("#" + tableName + " tbody");
                 $.ajax({
-                        url: "/api/v1/" + tableName + "?sort=CreatedDate&limit=100",
+                        url: "/api/v1/" + tableName + "?sort=createdTime desc",
                         dataType: "json"
                 }).then(function(items) {
                         jqTableTBody.empty();
@@ -227,8 +227,8 @@
                                                 }
                                                 loadTable();
                                         }, function(fail) {
-                                                $('#errorAlert').text(JSON.stringify(fail));
-                                                $('#errorAlert').removeClass('collapse');     
+                                                $('#errorAlert').text(fail.responseJSON && fail.responseJSON.error ? fail.responseJSON.error : JSON.stringify(fail));
+                                                $('#errorAlert').removeClass('collapse');
                                         });
                                 } else {
                                         addItemForm[0].classList.add('was-validated');

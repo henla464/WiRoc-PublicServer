@@ -1083,6 +1083,7 @@
         var competitionId = $.urlParam("competitionId");
         var allControls = [];
         var orienteeringMap = null;
+        var orienteeringFitZoom = 0; // zoom at which the full map image fits the view; sizes are relative to this so they don't depend on the PNG's pixel resolution
         var satelliteMap = null;
         var mapInstance = null; // points to active map
         var activeMapType = "orienteering";
@@ -1749,11 +1750,15 @@
           if ($("#tab3dItem").is(":visible")) $("#btnSelectArea").show();
           if (type === "orienteering") {
             if (!orienteeringMap) {
-              // No orienteering map loaded — show message and switch to satellite
+              // No orienteering map loaded — show message and upload button if editable
               $("#orienteeringMapContainer").show();
               $("#map").hide();
               $("#mapNoFile").show();
               $("#btnTabOrienteering").addClass("active");
+              if (hasEditAccess) {
+                $("#mapOrienteeringButtons").show();
+                $("#btnDeleteMap").hide();
+              }
               return;
             }
             mapInstance = orienteeringMap;
@@ -1880,7 +1885,7 @@
 
         function adjustControlSizes() {
           if (!orienteeringMap) return;
-          var zoom = orienteeringMap.getZoom();
+          var zoom = orienteeringMap.getZoom() - orienteeringFitZoom;
           var fullScale = Math.pow(2, zoom);
           var halfScale = Math.pow(2, zoom / 2);
 
@@ -1892,7 +1897,7 @@
 
             // Label: full-zoom text, positioned right of circle/symbol
             var isRole = this.controlType && this.controlType != "Control";
-            var ctrlSize = Math.round((isRole ? 36 : 45) * fullScale);
+            var ctrlSize = Math.round((isRole ? 18 : 22.5) * fullScale);
             var ctrlAnchorY = Math.round(ctrlSize * 0.5);
             var ctrlPos = L.latLng(this.y, this.x + this.baseMapRadius * 1.2);
             this.ctrlLabel.setLatLng(ctrlPos);
@@ -1998,7 +2003,11 @@
               controlGroup = L.layerGroup().addTo(orienteeringMap);
               controlLayers = [];
 
-              var baseMapRadius = imageW * 0.024;
+              // L.circle radius is in CRS units and Leaflet auto-scales its on-screen size by
+              // 2^zoom. Pre-divide by 2^fitZoom so the rendered ring is a fixed px size at the
+              // view that fits the whole map, regardless of the uploaded PNG's pixel resolution
+              // or the raw zoom level that fit required. Half the control label's 45px basis.
+              var baseMapRadius = 11.25 * Math.pow(2, -orienteeringFitZoom);
 
               // Group controls by id so multiple devices sharing a control get one circle
               var controlMap = {};
@@ -5222,6 +5231,11 @@
               "/api/v1/Competitions/" + competitionId + "/Map/file",
               bounds,
             ).addTo(mapInstance);
+
+            // Reference zoom at which the whole image fits the view. Control ring/label
+            // sizes are computed relative to this, so they render the same regardless of
+            // the uploaded PNG's pixel resolution.
+            orienteeringFitZoom = mapInstance.getBoundsZoom(bounds);
 
             if (meta.defaultZoom && meta.defaultCenterX != null) {
               var cx = meta.defaultCenterX * h;

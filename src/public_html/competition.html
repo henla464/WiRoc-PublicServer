@@ -2131,6 +2131,7 @@
                     className: "device-info-card-popup",
                     autoPan: false,
                     offset: L.point(0, 0),
+                    maxWidth: 2000,
                   });
                 }
                 var layerEntry = {
@@ -2623,12 +2624,14 @@
                 devLabel.bindPopup(popupHtml, {
                   className: "device-info-card-popup",
                   autoPan: false,
+                  maxWidth: 2000,
                 });
               } else {
                 // No device name — popup on the control label instead
                 ctrlLabel.bindPopup(popupHtml, {
                   className: "device-info-card-popup",
                   autoPan: false,
+                  maxWidth: 2000,
                 });
               }
 
@@ -2711,6 +2714,8 @@
             satelliteMap.on("zoomend", drawMeshLinksSatellite);
             satelliteMap.off("popupopen", adjustingSatellite);
             satelliteMap.on("popupopen", adjustingSatellite);
+            satelliteMap.off("popupopen", fetchMeshTopology);
+            satelliteMap.on("popupopen", fetchMeshTopology);
             placingSatellite = false;
           });
         }
@@ -2885,6 +2890,11 @@
               $("#btnToggleMeshLinks").toggle(meshLinks.length > 0);
               drawMeshLinksOrient();
               drawMeshLinksSatellite();
+              // Re-render any popup that's open right now with the data that just arrived.
+              if (orienteeringMap && orienteeringMap._popup)
+                orienteeringMap._popup.update();
+              if (satelliteMap && satelliteMap._popup)
+                satelliteMap._popup.update();
             })
             .fail(function () {
               meshFetchInFlight = false;
@@ -2914,112 +2924,215 @@
           return null;
         }
 
+        // Descriptions mirror WiRocConfigRN's MESH_FIELD_DESCRIPTIONS (src/i18n.ts),
+        // the source of truth for how these ATC+MESHSTATE values are explained to users.
+        function meshRow(name, value, desc) {
+          return (
+            "<tr><td style=\"white-space:nowrap;padding-right:6px;\">" + name +
+            "</td><td style=\"white-space:nowrap;padding-right:6px;\">" + value +
+            '</td><td style="white-space:normal;max-width:520px;color:#666;">' + desc +
+            "</td></tr>"
+          );
+        }
+
+        function meshTable(rows) {
+          return (
+            '<table style="border-collapse:collapse;">' +
+            "<tr><th style=\"text-align:left;padding-right:6px;\">Name</th>" +
+            "<th style=\"text-align:left;padding-right:6px;\">Value</th>" +
+            '<th style="text-align:left;">Description</th></tr>' +
+            rows +
+            "</table>"
+          );
+        }
+
+        function meshStateLabel(state) {
+          return state === 2
+            ? "joined"
+            : state === 1
+              ? "joining"
+              : state === 0
+                ? "unassigned"
+                : "no state";
+        }
+
         function meshInfoHtml(btAddress) {
           var node = meshNodeByBTAddress(btAddress);
           if (!node) return "";
-          // state: 0=unassigned, 1=joining, 2=joined; null = no state row yet
-          var html =
-            "<b>Mesh</b><br/>Type: " +
-            (node.isRoot
-              ? node.standby
-                ? "mesh root standby"
-                : "mesh root"
-              : "mesh node") +
-            "<br/>Address: " +
-            (node.addr != null ? node.addr : "-") +
-            "<br/>Status: " +
-            (node.state === 2
-              ? "joined"
-              : node.state === 1
-                ? "joining"
-                : node.state === 0
-                  ? "unassigned"
-                  : "no state") +
-            "<br/>";
+          var rows = "";
           var conflict = meshConflictForBTAddress(btAddress);
           if (conflict)
-            html +=
-              '<span style="color:red;">⚠ Address ' +
+            rows +=
+              '<tr><td colspan="3" style="color:red;">⚠ Address ' +
               escapeHtml(conflict.addr) +
               " conflict with " +
               escapeHtml(conflict.others.join(", ")) +
-              "</span><br/>";
-          if (node.hopCount != null) html += "Hops: " + node.hopCount + "<br/>";
+              "</td></tr>";
+          rows += meshRow(
+            "Type",
+            node.isRoot
+              ? node.standby
+                ? "mesh root standby"
+                : "mesh root"
+              : "mesh node",
+            "Whether this node is the mesh root (gateway), and if so, a passive standby root.",
+          );
+          rows += meshRow(
+            "Address",
+            node.addr != null ? node.addr : "-",
+            "This node's own mesh address, 0 = not yet assigned.",
+          );
+          rows += meshRow("Status", meshStateLabel(node.state), "This node's join state.");
+          if (node.hopCount != null)
+            rows += meshRow("Hops", node.hopCount, "Number of hops to the root.");
           var parent = node.parentBTAddress
             ? meshNodeByBTAddress(node.parentBTAddress)
             : null;
           if (parent)
-            html +=
-              "Parent: " + escapeHtml(parent.deviceName || parent.deviceId) + "<br/>";
+            rows += meshRow(
+              "Parent",
+              escapeHtml(parent.deviceName || parent.deviceId),
+              "Current next hop toward the root, 0 = none.",
+            );
           if (node.pathCost != null)
-            html += "Path cost: " + node.pathCost + "<br/>";
+            rows += meshRow("Path cost", node.pathCost, "Path cost to the root (lower is better).");
+          if (node.demodFloorX10 != null)
+            rows += meshRow(
+              "Demod floor",
+              node.demodFloorX10 + " (" + (node.demodFloorX10 / 10).toFixed(1) + " dB)",
+              "LoRa demodulation floor for the active spreading factor (always negative).",
+            );
+          if (node.parentSnrX10 != null)
+            rows += meshRow(
+              "Parent SNR",
+              node.parentSnrX10 + " (" + (node.parentSnrX10 / 10).toFixed(1) + " dB)",
+              "Smoothed signal-to-noise ratio of the link to the current parent, 0 when there is no parent.",
+            );
           if (node.neighbourCount != null)
-            html += "Neighbours: " + node.neighbourCount + "<br/>";
+            rows += meshRow(
+              "Neighbours",
+              node.neighbourCount,
+              "Number of neighbour nodes currently heard.",
+            );
           if (node.transmitQueue != null)
-            html += "Tx queue: " + node.transmitQueue + "<br/>";
-          if (node.txOk != null) html += "Tx OK: " + node.txOk + "<br/>";
-          if (node.txBusy != null) html += "Tx Busy: " + node.txBusy + "<br/>";
-          if (node.txHost != null || node.rxDownlink != null)
-            html +=
-              "Tx host: " + (node.txHost != null ? node.txHost : "-") +
-              " / Rx downlink: " + (node.rxDownlink != null ? node.rxDownlink : "-") +
-              "<br/>";
-          if (node.standby) html += "Standby: yes<br/>";
+            rows += meshRow(
+              "Tx queue",
+              node.transmitQueue,
+              "Frames queued for the radio, 0-8 (8 = full, new ones are dropped).",
+            );
+          if (node.txOk != null)
+            rows += meshRow("Tx OK", node.txOk, "Frames handed to the radio for transmission.");
+          if (node.txBusy != null)
+            rows += meshRow(
+              "Tx Busy",
+              node.txBusy,
+              "Transmissions refused because the radio was busy.",
+            );
+          if (node.txHost != null)
+            rows += meshRow("Tx host", node.txHost, "Host-originated frames sent rootward.");
+          if (node.rxDownlink != null)
+            rows += meshRow(
+              "Rx downlink",
+              node.rxDownlink,
+              "Frames delivered to this host from the root.",
+            );
+          if (node.standby)
+            rows += meshRow("Standby", "yes", "Whether this node is a passive standby root.");
           if (node.allocatedAddresses != null)
-            html += "Allocated: " + node.allocatedAddresses + "<br/>";
-          if (node.epoch != null) html += "Epoch: " + node.epoch + "<br/>";
+            rows += meshRow(
+              "Allocated",
+              node.allocatedAddresses,
+              "Number of addresses the root node has handed out.",
+            );
+          if (node.epoch != null)
+            rows += meshRow("Epoch", node.epoch, "The root's boot counter (lowest 3 bits).");
           if (node.allocVersion != null)
-            html += "Alloc version: " + node.allocVersion + "<br/>";
+            rows += meshRow(
+              "Alloc version",
+              node.allocVersion,
+              "Version of the root's allocation table, bumped on every change.",
+            );
           if (node.overheadPercent != null)
-            html += "Overhead: " + node.overheadPercent + "%<br/>";
+            rows += meshRow(
+              "Overhead",
+              node.overheadPercent + "%",
+              "Share of this node's transmitted traffic that is control traffic rather than data (100% is normal when idle).",
+            );
           if (node.ackTimeoutMs != null)
-            html += "Ack timeout: " + node.ackTimeoutMs + "ms<br/>";
+            rows += meshRow(
+              "Ack timeout",
+              node.ackTimeoutMs + "ms",
+              "Derived per-hop acknowledgement timeout.",
+            );
+          var html = "<b>Mesh</b>" + meshTable(rows);
           if (node.state != null) {
             var directParent = node.directParentBTAddress
               ? meshNodeByBTAddress(node.directParentBTAddress)
               : null;
-            html +=
-              "<b>Direct MeshState</b><br/>State: " +
-              (node.state === 2
-                ? "joined"
-                : node.state === 1
-                  ? "joining"
-                  : node.state === 0
-                    ? "unassigned"
-                    : "no state") +
-              "<br/>Parent: " +
-              (directParent
-                ? escapeHtml(directParent.deviceName || directParent.deviceId)
-                : "-") +
-              "<br/>Device ID: " +
-              escapeHtml(node.directDeviceId || "-") +
-              "<br/>Updated: " +
-              escapeHtml(node.directUpdateTime || "-") +
-              "<br/>";
+            var directRows =
+              meshRow("State", meshStateLabel(node.state), "This node's join state.") +
+              meshRow(
+                "Parent",
+                directParent
+                  ? escapeHtml(directParent.deviceName || directParent.deviceId)
+                  : "-",
+                "Current next hop toward the root, 0 = none.",
+              ) +
+              meshRow(
+                "Device ID",
+                escapeHtml(node.directDeviceId || "-"),
+                "This node's own device id.",
+              ) +
+              meshRow("Updated", escapeHtml(node.directUpdateTime || "-"), "");
+            html += "<b>Direct MeshState</b>" + meshTable(directRows);
           }
           if (node.unknownType) {
-            html +=
-              "<b>Last unknown source</b><br/>Type: " +
-              (node.unknownType === 1
-                ? "JOIN_REQ"
-                : node.unknownType === 8
-                  ? "ADDR_CLAIM"
-                  : node.unknownType) +
-              "<br/>Device ID: " +
-              escapeHtml(node.unknownDeviceId || "-") +
-              "<br/>Last hop: " +
-              (node.unknownLastHop != null ? node.unknownLastHop : "-") +
-              "<br/>Src: " +
-              (node.unknownSrc != null ? node.unknownSrc : "-") +
-              " / Plen: " +
-              (node.unknownPlen != null ? node.unknownPlen : "-") +
-              "<br/>RSSI: " +
-              (node.unknownRssi != null ? node.unknownRssi + " dBm" : "-") +
-              " / SNR: " +
-              (node.unknownSnr != null ? node.unknownSnr + " dB" : "-") +
-              "<br/>Age: " +
-              (node.unknownAgeMs != null ? node.unknownAgeMs + " ms" : "-") +
-              "<br/>";
+            var unkRows =
+              meshRow(
+                "Type",
+                node.unknownType === 1
+                  ? "JOIN_REQ"
+                  : node.unknownType === 8
+                    ? "ADDR_CLAIM"
+                    : node.unknownType,
+                "Wire type of the most recent frame seen with an unrecognized device id (diagnostic).",
+              ) +
+              meshRow(
+                "Device ID",
+                escapeHtml(node.unknownDeviceId || "-"),
+                "The unrecognized device id itself.",
+              ) +
+              meshRow(
+                "Last hop",
+                node.unknownLastHop != null ? node.unknownLastHop : "-",
+                "The node that relayed that frame.",
+              ) +
+              meshRow(
+                "Src",
+                node.unknownSrc != null ? node.unknownSrc : "-",
+                "Header source address of that frame.",
+              ) +
+              meshRow(
+                "Plen",
+                node.unknownPlen != null ? node.unknownPlen : "-",
+                "Received payload length of that frame.",
+              ) +
+              meshRow(
+                "RSSI",
+                node.unknownRssi != null ? node.unknownRssi + " dBm" : "-",
+                "Signal strength (RSSI) of that frame.",
+              ) +
+              meshRow(
+                "SNR",
+                node.unknownSnr != null ? node.unknownSnr + " dB" : "-",
+                "Signal-to-noise ratio (SNR) of that frame.",
+              ) +
+              meshRow(
+                "Age",
+                node.unknownAgeMs != null ? node.unknownAgeMs + " ms" : "-",
+                "How long ago that frame was seen.",
+              );
+            html += "<b>Last unknown source</b>" + meshTable(unkRows);
           }
           if (node.isRoot) {
             html += meshTopologyTableHtml(
@@ -3076,7 +3189,7 @@
             " address(es), last updated: " +
             escapeHtml(updateTimeStr || "-") +
             ")<br/>" +
-            '<table style="font-size:11px;border-collapse:collapse;white-space:nowrap;">' +
+            '<table style="border-collapse:collapse;white-space:nowrap;">' +
             "<tr><th style=\"text-align:left;padding-right:6px;\">addr</th><th style=\"text-align:left;padding-right:6px;\">deviceId</th><th style=\"text-align:left;padding-right:6px;\">parent</th><th style=\"text-align:left;padding-right:6px;\">age</th><th style=\"text-align:left;\">neighbours</th></tr>";
           $.each(nodesArr, function () {
             var neighbours = [];
@@ -3088,7 +3201,8 @@
                 var nNode = meshNodeByDeviceId(nDeviceId);
                 var name = nNode ? nNode.deviceName || nNode.deviceId : "?";
                 neighbours.push(
-                  this.addr + " (" + name + ", cost: " + this.cost + ")",
+                  this.addr + " (" + name + ", cost: " + this.cost +
+                    (this.rawCost != null ? "/" + this.rawCost : "") + ")",
                 );
               });
             }
@@ -3097,7 +3211,7 @@
                 ? "-"
                 : this.ageMs === 4294967295
                   ? "never"
-                  : this.ageMs + "ms";
+                  : Math.round(this.ageMs / 1000) + "s";
 
             var ownNode = meshNodeByDeviceId(this.deviceId);
             var ownUnknown = meshIsUnknownDeviceId(this.deviceId);
@@ -3158,10 +3272,16 @@
           var bname = b.deviceName || b.deviceId;
           var costFrom = document.createElement("div");
           costFrom.textContent =
-            aname + " → " + bname + ": " + (link.costFrom == null ? "?" : link.costFrom);
+            aname + " → " + bname + ": " +
+            (link.costFrom == null
+              ? "?"
+              : link.costFrom + (link.rawCostFrom != null ? "/" + link.rawCostFrom : ""));
           var costTo = document.createElement("div");
           costTo.textContent =
-            bname + " → " + aname + ": " + (link.costTo == null ? "?" : link.costTo);
+            bname + " → " + aname + ": " +
+            (link.costTo == null
+              ? "?"
+              : link.costTo + (link.rawCostTo != null ? "/" + link.rawCostTo : ""));
           el.appendChild(costFrom);
           el.appendChild(costTo);
           return el;
@@ -3169,7 +3289,9 @@
 
         // Cost pill at a precomputed position (interpolation differs between CRS.Simple and latlng,
         // so callers pass the ll). Returns the marker so callers can bind tooltips.
-        function meshCostLabel(group, ll, cost, color, fontSize, joined) {
+        function meshCostLabel(group, ll, cost, rawCost, color, fontSize, joined) {
+          var text =
+            cost == null ? "X" : cost + (rawCost != null ? "/" + rawCost : "");
           var marker = L.marker(ll, {
             icon: L.divIcon({
               className: "mesh-cost-label",
@@ -3181,7 +3303,7 @@
                 "px;font-weight:bold;white-space:nowrap;opacity:" +
                 (joined ? 1 : 0.45) +
                 ';">' +
-                (cost == null ? "X" : cost) +
+                text +
                 "</div>",
               iconSize: [0, 0],
               iconAnchor: [0, 0],
@@ -3343,6 +3465,7 @@
               meshLinksGroup,
               [a.mapX + (b.mapX - a.mapX) * 0.28, a.mapY + (b.mapY - a.mapY) * 0.28],
               this.costFrom,
+              this.rawCostFrom,
               meshLinkColor(this.costFrom),
               fontSize,
               joined,
@@ -3351,6 +3474,7 @@
               meshLinksGroup,
               [a.mapX + (b.mapX - a.mapX) * 0.72, a.mapY + (b.mapY - a.mapY) * 0.72],
               this.costTo,
+              this.rawCostTo,
               meshLinkColor(this.costTo),
               fontSize,
               joined,
@@ -3423,6 +3547,7 @@
                 aLL.lng + (bLL.lng - aLL.lng) * 0.28,
               ),
               this.costFrom,
+              this.rawCostFrom,
               meshLinkColor(this.costFrom),
               fontSize,
               joined,
@@ -3434,6 +3559,7 @@
                 aLL.lng + (bLL.lng - aLL.lng) * 0.72,
               ),
               this.costTo,
+              this.rawCostTo,
               meshLinkColor(this.costTo),
               fontSize,
               joined,
@@ -3545,11 +3671,10 @@
           if (activeMapType === "satellite") zoom -= 16;
           var halfScale = Math.pow(2, Math.max(0, zoom) / 2);
           var fontSize = Math.round(14 * halfScale) + "px";
-          var w = Math.round(700 * halfScale) + "px";
           $(".device-info-card-popup").css("font-size", fontSize);
           $(".device-info-card-popup .leaflet-popup-content-wrapper").css({
             width: "auto",
-            maxWidth: w,
+            maxWidth: "none",
           });
           $(".device-info-card-popup .leaflet-popup-content").css({
             width: "auto",
@@ -5266,6 +5391,7 @@
               }
             });
             mapInstance.on("popupopen", adjustPopupSizes);
+            mapInstance.on("popupopen", fetchMeshTopology);
             // Popups stay centered on markers by default — no repositioning needed.
 
             renderScaleBar();

@@ -67,6 +67,10 @@ class MeshState
     public $unknownSrc;
     /** @SWG\Property() @var integer */
     public $unknownPlen;
+    /** @SWG\Property() @var integer */
+    public $demodFloorX10;
+    /** @SWG\Property() @var integer */
+    public $parentSnrX10;
     public $updateTime;
     public $createdTime;
 }

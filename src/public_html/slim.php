@@ -1694,6 +1694,7 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshTopology', function (Request $reques
                 if (!is_array($neighbour) || !isset($neighbour['addr'])) continue;
                 $entry = ['addr' => (int)$neighbour['addr']];
                 if (isset($neighbour['cost'])) $entry['cost'] = (int)$neighbour['cost'];
+                if (isset($neighbour['rawCost'])) $entry['rawCost'] = (int)$neighbour['rawCost'];
                 $neighbours[] = $entry;
             }
             if ($neighbours) $clean['neighbours'] = $neighbours;
@@ -1816,6 +1817,8 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
         'rxDownlink' => $intField('rxDownlink'),
         'unknownSrc' => $intField('unknownSrc'),
         'unknownPlen' => $intField('unknownPlen'),
+        'demodFloorX10' => $intField('demodFloorX10'),
+        'parentSnrX10' => $intField('parentSnrX10'),
     ];
 
     $msCls = MeshState::class;
@@ -1832,7 +1835,8 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
                 `overheadPercent` = :overheadPercent, `ackTimeoutMs` = :ackTimeoutMs, `standby` = :standby,
                 `unknownType` = :unknownType, `unknownDeviceId` = :unknownDeviceId, `unknownLastHop` = :unknownLastHop,
                 `unknownRssi` = :unknownRssi, `unknownSnr` = :unknownSnr, `unknownAgeMs` = :unknownAgeMs,
-                `txHost` = :txHost, `rxDownlink` = :rxDownlink, `unknownSrc` = :unknownSrc, `unknownPlen` = :unknownPlen, `updateTime` = NOW()
+                `txHost` = :txHost, `rxDownlink` = :rxDownlink, `unknownSrc` = :unknownSrc, `unknownPlen` = :unknownPlen,
+                `demodFloorX10` = :demodFloorX10, `parentSnrX10` = :parentSnrX10, `updateTime` = NOW()
                 WHERE BTAddress = :BTAddress",
             $values
         );
@@ -1846,6 +1850,7 @@ $app->post('/api/v1/Devices/{BTAddress}/MeshState', function (Request $request, 
                 `unknownType` = :unknownType, `unknownDeviceId` = :unknownDeviceId, `unknownLastHop` = :unknownLastHop,
                 `unknownRssi` = :unknownRssi, `unknownSnr` = :unknownSnr, `unknownAgeMs` = :unknownAgeMs,
                 `txHost` = :txHost, `rxDownlink` = :rxDownlink, `unknownSrc` = :unknownSrc, `unknownPlen` = :unknownPlen,
+                `demodFloorX10` = :demodFloorX10, `parentSnrX10` = :parentSnrX10,
                 `updateTime` = NOW(), `createdTime` = NOW()",
             $values
         );

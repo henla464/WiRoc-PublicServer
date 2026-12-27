@@ -530,6 +530,10 @@ class Helper
         $stmt = $this->db->query($sql);
         $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS unknownPlen int";
         $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS demodFloorX10 int";
+        $stmt = $this->db->query($sql);
+        $sql = "ALTER TABLE MeshStates ADD COLUMN IF NOT EXISTS parentSnrX10 int";
+        $stmt = $this->db->query($sql);
 
         $columns3 = [
             "lastPollTime datetime",
@@ -765,6 +769,8 @@ class Helper
                 'allocatedAddresses' => $state && $state->allocatedAddresses !== null ? (int)$state->allocatedAddresses : null,
                 'overheadPercent' => $state && $state->overheadPercent !== null ? (float)$state->overheadPercent : null,
                 'ackTimeoutMs' => $state && $state->ackTimeoutMs !== null ? (int)$state->ackTimeoutMs : null,
+                'demodFloorX10' => $state && $state->demodFloorX10 !== null ? (int)$state->demodFloorX10 : null,
+                'parentSnrX10' => $state && $state->parentSnrX10 !== null ? (int)$state->parentSnrX10 : null,
                 'snapshotTime' => (int)$snapshot->snapshotTime,
                 'controlId' => $device->controlId,
                 'controlNumber' => $device->controlNumber,
@@ -794,6 +800,7 @@ class Helper
                 if (!isset($drawableDeviceIds[$toDeviceId])) continue;
                 $key = $fromDeviceId < $toDeviceId ? "$fromDeviceId|$toDeviceId" : "$toDeviceId|$fromDeviceId";
                 $cost = isset($neighbour['cost']) ? (int)$neighbour['cost'] : null;
+                $rawCost = isset($neighbour['rawCost']) ? (int)$neighbour['rawCost'] : null;
                 if (!isset($links[$key])) {
                     $fromBT = $deviceByDeviceId[$fromDeviceId]->BTAddress;
                     $toBT = $deviceByDeviceId[$toDeviceId]->BTAddress;
@@ -803,12 +810,16 @@ class Helper
                     $links[$key]['cost'] = null;
                     $links[$key]['costFrom'] = null;
                     $links[$key]['costTo'] = null;
+                    $links[$key]['rawCostFrom'] = null;
+                    $links[$key]['rawCostTo'] = null;
                 }
                 // $fromDeviceId reports $cost to reach $toDeviceId; file it on that end.
                 if ($deviceByDeviceId[$fromDeviceId]->BTAddress === $links[$key]['fromBTAddress']) {
                     $links[$key]['costFrom'] = $cost;
+                    $links[$key]['rawCostFrom'] = $rawCost;
                 } else {
                     $links[$key]['costTo'] = $cost;
+                    $links[$key]['rawCostTo'] = $rawCost;
                 }
                 if ($cost !== null && ($links[$key]['cost'] === null || $cost < $links[$key]['cost'])) {
                     $links[$key]['cost'] = $cost;
